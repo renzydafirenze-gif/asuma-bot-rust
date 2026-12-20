@@ -13,11 +13,17 @@
 //! rapuh), topanime (izuka), barandom/anime-random (nexray, dan
 //! varian "loli"), murrotal (scraping HTML + audio), changelog/
 //! benefitpartner (teks bot lain). Tidak ada secret yang disalin.
+//!
+//! Semua fitur jaringan di file ini men-scrape halaman HTML publik
+//! (equran.id, mui.or.id, kursdollar.org, BMKG/Kompas, jsDelivr,
+//! AZLyrics/Lyrics.com, Pinterest, wiki Blue Archive) atau memakai
+//! data lokal tertanam (asmaul husna, doa, niat sholat, hari libur
+//! 2026). Tidak ada endpoint JSON pihak ketiga yang dipanggil;
+//! berita tetap RSS resmi media.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use serde_json::Value;
 
 use crate::lib::handle::Ctx;
 
@@ -55,9 +61,9 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     // Perintah jaringan: beri tanda proses dulu.
     if matches!(
         cmd,
-        "niatsholat" | "niatshalat" | "gislam" | "quran" | "surah" | "alquran" | "bacaquran"
+        "gislam" | "quran" | "surah" | "alquran" | "bacaquran"
             | "ayat" | "kurs" | "currency" | "konversiuang" | "tukaruang" | "gempa" | "bmkg"
-            | "infogempa" | "earthquake" | "harilibur" | "libur" | "harinasional" | "berita"
+            | "infogempa" | "earthquake" | "berita"
             | "antara" | "cnn" | "cnbc" | "sindonews" | "npm" | "npmsearch" | "npmjs"
             | "npmfind" | "lirik" | "lyric" | "lyrics" | "liriklagu" | "pin2" | "pinterest2"
             | "pin" | "pinterest" | "bluearchive-char" | "bachar"
@@ -108,19 +114,6 @@ fn pfx(ctx: &Ctx) -> &str {
         "."
     } else {
         &ctx.used_prefix
-    }
-}
-
-fn s<'a>(v: &'a Value, key: &str) -> &'a str {
-    v.get(key).and_then(Value::as_str).unwrap_or("")
-}
-
-/// Nilai field JSON sebagai teks (angka/bool ikut, null/kosong jadi "").
-fn field(v: &Value, key: &str) -> String {
-    match v.get(key) {
-        Some(Value::String(x)) => x.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
     }
 }
 
@@ -222,31 +215,224 @@ impl Rng {
     }
 }
 
-fn http_client() -> anyhow::Result<reqwest::Client> {
+const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+    (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MOBILE_UA: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) \
+    AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+
+fn http_client_ua(ua: &str) -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .timeout(Duration::from_secs(20))
+        .user_agent(ua)
         .build()?)
 }
 
-async fn get_json(url: &str) -> anyhow::Result<Value> {
-    let resp = http_client()?.get(url).send().await?.error_for_status()?;
-    Ok(resp.json().await?)
+fn http_client() -> anyhow::Result<reqwest::Client> {
+    http_client_ua(BROWSER_UA)
 }
 
-async fn get_json_query(url: &str, query: &[(&str, &str)]) -> anyhow::Result<Value> {
-    let resp = http_client()?
+/// Ambil halaman HTML (scrape). Error dibuat ramah & berbahasa
+/// Indonesia supaya langsung layak ditampilkan ke pengguna.
+async fn get_html(url: &str) -> anyhow::Result<String> {
+    get_html_ua(url, BROWSER_UA).await
+}
+
+async fn get_html_ua(url: &str, ua: &str) -> anyhow::Result<String> {
+    let resp = http_client_ua(ua)?
         .get(url)
-        .query(query)
+        .header("Accept-Language", "id-ID,id;q=0.9,en;q=0.8")
         .send()
-        .await?
-        .error_for_status()?;
-    Ok(resp.json().await?)
+        .await
+        .map_err(|e| anyhow::anyhow!("gagal menghubungi situs sumber ({e})"))?;
+    let status = resp.status();
+    if !status.is_success() {
+        anyhow::bail!("situs sumber menjawab {status} (mungkin memblokir bot)");
+    }
+    resp.text()
+        .await
+        .map_err(|e| anyhow::anyhow!("gagal membaca halaman sumber ({e})"))
 }
 
 async fn get_text(url: &str) -> anyhow::Result<String> {
-    let resp = http_client()?.get(url).send().await?.error_for_status()?;
-    Ok(resp.text().await?)
+    get_html(url).await
+}
+
+/// Encode komponen URL (query/path segment) tanpa crate tambahan.
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            b' ' => out.push('+'),
+            _ => out += &format!("%{b:02X}"),
+        }
+    }
+    out
+}
+
+/// Isi di antara `start` dan `end` pertama sesudahnya.
+fn between<'a>(hay: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let s = hay.find(start)? + start.len();
+    let e = hay[s..].find(end)? + s;
+    Some(&hay[s..e])
+}
+
+/// Semua kemunculan isi di antara `start`..`end` (tidak tumpang tindih).
+fn between_all<'a>(hay: &'a str, start: &str, end: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut rest = hay;
+    while let Some(s) = rest.find(start) {
+        let after = &rest[s + start.len()..];
+        match after.find(end) {
+            Some(e) => {
+                out.push(&after[..e]);
+                rest = &after[e + end.len()..];
+            }
+            None => break,
+        }
+    }
+    out
+}
+
+/// Nilai atribut `attr="..."` pertama pada potongan tag.
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let pat = format!("{name}=\"");
+    between(tag, &pat, "\"")
+        .or_else(|| between(tag, &format!("{name}='"), "'"))
+}
+
+/// Isi `<meta property="og:x" content="...">` / `name=`.
+fn meta_content(html: &str, key: &str) -> String {
+    for chunk in html.split("<meta").skip(1) {
+        let tag = chunk.split('>').next().unwrap_or("");
+        if attr(tag, "property") == Some(key) || attr(tag, "name") == Some(key) {
+            if let Some(c) = attr(tag, "content") {
+                return decode_entities(c).trim().to_owned();
+            }
+        }
+    }
+    String::new()
+}
+
+/// Teks bersih dari potongan HTML: <br> jadi newline, tag lain
+/// dibuang, entitas didecode, spasi berlebih dirapikan per baris.
+fn html_to_text(html: &str) -> String {
+    let mut s = html.to_owned();
+    for br in ["<br>", "<br/>", "<br />", "</p>", "</div>", "</li>", "</tr>"] {
+        s = s.replace(br, "\n");
+    }
+    // Buang script/style beserta isinya.
+    for tag in ["script", "style"] {
+        loop {
+            let lower = s.to_lowercase();
+            let Some(start) = lower.find(&format!("<{tag}")) else { break };
+            let Some(end_rel) = lower[start..].find(&format!("</{tag}>")) else { break };
+            let end = start + end_rel + tag.len() + 3;
+            s.replace_range(start..end, " ");
+        }
+    }
+    let stripped = strip_tags_keep_lines(&s);
+    let decoded = decode_entities(&stripped);
+    let mut lines: Vec<String> = Vec::new();
+    for line in decoded.lines() {
+        let clean = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if clean.is_empty() {
+            if lines.last().is_some_and(|l: &String| !l.is_empty()) {
+                lines.push(String::new());
+            }
+        } else {
+            lines.push(clean);
+        }
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn strip_tags_keep_lines(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        match rest[start..].find('>') {
+            Some(end) => rest = &rest[start + end + 1..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Semua anchor `<a href="...">teks</a>` sebagai (href, teks bersih).
+fn extract_anchors(html: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<a ") {
+        let after = &rest[start..];
+        let Some(gt) = after.find('>') else { break };
+        let tag = &after[..gt];
+        let body_start = gt + 1;
+        let Some(close) = after[body_start..].find("</a>") else { break };
+        let body = &after[body_start..body_start + close];
+        if let Some(href) = attr(tag, "href") {
+            let text = html_to_text(body).replace('\n', " ");
+            out.push((decode_entities(href), text.trim().to_owned()));
+        }
+        rest = &after[body_start + close + 4..];
+    }
+    out
+}
+
+/// Baris tabel HTML sebagai daftar sel teks bersih.
+fn extract_table_rows(html: &str) -> Vec<Vec<String>> {
+    between_all(html, "<tr", "</tr>")
+        .iter()
+        .map(|row| {
+            let mut cells = Vec::new();
+            let mut rest = *row;
+            loop {
+                let td = rest.find("<td");
+                let th = rest.find("<th");
+                let start = match (td, th) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => break,
+                };
+                let after = &rest[start..];
+                let Some(gt) = after.find('>') else { break };
+                let body = &after[gt + 1..];
+                let end = ["</td>", "</th>"]
+                    .iter()
+                    .filter_map(|c| body.find(c))
+                    .min()
+                    .unwrap_or(body.len());
+                cells.push(html_to_text(&body[..end]).replace('\n', " "));
+                rest = &body[end..];
+            }
+            cells
+        })
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
+/// Angka gaya Indonesia dari teks scrape: `18.448,00 (+31,00)` -> 18448.0
+fn parse_id_number(text: &str) -> Option<f64> {
+    let token: String = text
+        .trim()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.' || *c == ',')
+        .collect();
+    if token.is_empty() {
+        return None;
+    }
+    token.replace('.', "").replace(',', ".").parse().ok()
 }
 
 /// Unduh gambar (hanya https, maks 8 MiB) lalu kirim; false bila gagal
@@ -572,36 +758,69 @@ async fn doa(ctx: &Ctx) -> anyhow::Result<()> {
     }
 }
 
-/// `.niatsholat [nama]`: niat sholat fardhu (API tanpa key, sama
-/// seperti sumber `religi.rs`).
+/// Niat sholat fardhu 5 waktu, data lokal (diunduh sekali dari
+/// endpoint lama saat refactor, lalu ditanam di sini).
+const NIAT_SHOLAT: &[(&str, &str, &str, &str)] = &[
+    (
+        "Niat Sholat Subuh",
+        "اُصَلِّى فَرْضَ الصُّبْحِ رَكْعَتَيْنِ مُسْتَقْبِلَ الْقِبْلَةِ اَدَاءً ِللهِ تَعَالَى",
+        "Ushalli fardhosh shubhi rok'ataini mustaqbilal qiblati adaa-an lillaahi ta'aala",
+        "Aku berniat shalat fardhu Shubuh dua raka'at menghadap kiblat karena Allah Ta'ala",
+    ),
+    (
+        "Niat Sholat Dzuhur",
+        "اُصَلِّى فَرْضَ الظُّهْرِ اَرْبَعَ رَكَعَاتٍ مُسْتَقْبِلَ الْقِبْلَةِ اَدَاءً ِللهِ تَعَالَى",
+        "Ushalli fardhodl dhuhri arba'a raka'aatim mustaqbilal qiblati adaa-an lillaahi ta'aala",
+        "Aku berniat shalat fardhu Dzuhur empat raka'at menghadap kiblat karena Allah Ta'ala",
+    ),
+    (
+        "Niat Sholat Ashar",
+        "اُصَلِّى فَرْضَ الْعَصْرِ اَرْبَعَ رَكَعَاتٍ مُسْتَقْبِلَ الْقِبْلَةِ اَدَاءً ِللهِ تَعَالَى",
+        "Ushalli fardhol 'ashri arba'a raka'aatim mustaqbilal qiblati adaa-an lillaahi ta'aala",
+        "Aku berniat shalat fardhu 'Ashar empat raka'at menghadap kiblat karena Allah Ta'ala",
+    ),
+    (
+        "Niat Sholat Maghrib",
+        "اُصَلِّى فَرْضَ الْمَغْرِبِ ثَلاَثَ رَكَعَاتٍ مُسْتَقْبِلَ الْقِبْلَةِ اَدَاءً ِللهِ تَعَالَى",
+        "Ushalli fardhol maghribi tsalaata raka'aatim mustaqbilal qiblati adaa-an lillaahi ta'aala",
+        "Aku berniat shalat fardhu Maghrib tiga raka'at menghadap kiblat karena Allah Ta'ala",
+    ),
+    (
+        "Niat Sholat Isya",
+        "اُصَلِّى فَرْضَ الْعِشَاءِ اَرْبَعَ رَكَعَاتٍ مُسْتَقْبِلَ الْقِبْلَةِ اَدَاءً ِللهِ تَعَالَى",
+        "Ushalli fardhol 'isyaa-i arba'a raka'aatim mustaqbilal qiblati adaa-an lillaahi ta'aala",
+        "Aku berniat shalat fardhu Isya empat raka'at menghadap kiblat karena Allah Ta'ala",
+    ),
+];
+
+/// `.niatsholat [nama]`: niat sholat fardhu dari data lokal.
 async fn niat_sholat(ctx: &Ctx) -> anyhow::Result<()> {
-    let data = get_json("https://islamic-api-zhirrr.vercel.app/api/niatshalat").await?;
-    let list = data.as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
-        return ctx
-            .reply("❌ Data niat sholat kosong dari server. Coba lagi nanti.")
-            .await;
-    }
     let query = ctx.text.trim().to_lowercase();
     if query.is_empty() {
         let mut out = String::from("📋 *DAFTAR NIAT SHOLAT*\n\n");
-        for item in &list {
-            out += &format!("- {}\n", s(item, "name"));
+        for item in NIAT_SHOLAT {
+            out += &format!("- {}\n", item.0);
         }
         out += &format!("\n_Contoh: `{}niatsholat subuh`_", pfx(ctx));
         return ctx.reply(out).await;
     }
-    match list
+    // Terima juga ejaan umum: zuhur/dhuhur, ashar, magrib, isya'.
+    let query = query
+        .replace("zuhur", "dzuhur")
+        .replace("dhuhur", "dzuhur")
+        .replace("ashar", "ashar")
+        .replace("magrib", "maghrib");
+    match NIAT_SHOLAT
         .iter()
-        .find(|item| s(item, "name").to_lowercase().contains(&query))
+        .find(|item| item.0.to_lowercase().contains(&query))
     {
         Some(item) => {
             ctx.reply(format!(
                 "🕋 *{}*\n\n📄 Arab: {}\n🔤 Latin: {}\n🌍 Terjemahan: {}",
-                s(item, "name").to_uppercase(),
-                s(item, "arabic"),
-                s(item, "latin"),
-                s(item, "terjemahan")
+                item.0.to_uppercase(),
+                item.1,
+                item.2,
+                item.3
             ))
             .await
         }
@@ -612,8 +831,44 @@ async fn niat_sholat(ctx: &Ctx) -> anyhow::Result<()> {
     }
 }
 
-/// `.gislam <kata kunci>`: cari artikel Islam (API tanpa key, sama
-/// seperti sumber `religi.rs`).
+/// Ekstrak hasil pencarian artikel dari halaman search mui.or.id:
+/// anchor ke `/baca/...` yang judul/slug-nya memuat kata kunci.
+fn extract_mui_articles(html: &str, query: &str) -> Vec<(String, String)> {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|t| t.len() > 2)
+        .map(str::to_owned)
+        .collect();
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (href, text) in extract_anchors(html) {
+        if !href.contains("mui.or.id/baca/") || text.chars().count() < 20 {
+            continue;
+        }
+        if out.iter().any(|(u, _)| *u == href) {
+            continue;
+        }
+        let hay = format!("{} {}", href.to_lowercase(), text.to_lowercase());
+        if !tokens.is_empty() && !tokens.iter().any(|t| hay.contains(t)) {
+            continue;
+        }
+        // Buang awalan kategori/tanggal dari teks anchor bila ada.
+        let title = text
+            .split(" | ")
+            .last()
+            .unwrap_or(&text)
+            .trim()
+            .to_owned();
+        out.push((href, title));
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
+/// `.gislam <kata kunci>`: cari artikel Islam dengan men-scrape
+/// halaman pencarian mui.or.id (HTML, tanpa key).
 async fn gislam(ctx: &Ctx) -> anyhow::Result<()> {
     let query = ctx.text.trim().to_owned();
     if query.is_empty() {
@@ -624,36 +879,33 @@ async fn gislam(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    let data = get_json_query(
-        "https://artikel-islam.netlify.app/.netlify/functions/api/ms",
-        &[("page", "1"), ("s", &query)],
-    )
-    .await?;
-    let articles = data
-        .pointer("/data/data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let url = format!("https://mui.or.id/?s={}", url_encode(&query));
+    let html = match get_html(&url).await {
+        Ok(h) => h,
+        Err(e) => {
+            return ctx
+                .reply(format!(
+                    "❌ Gagal mengambil artikel dari mui.or.id.\n> {e}\n> Coba lagi nanti ya."
+                ))
+                .await
+        }
+    };
+    let articles = extract_mui_articles(&html, &query);
     if articles.is_empty() {
         return ctx
             .reply(format!("❌ Artikel tentang *{query}* tidak ditemukan."))
             .await;
     }
     let mut out = format!("📚 *HASIL PENCARIAN: {}*\n\n", query.to_uppercase());
-    for (i, article) in articles.iter().take(5).enumerate() {
-        out += &format!(
-            "{}. *{}*\n{}\n🔗 {}\n\n",
-            i + 1,
-            s(article, "title"),
-            s(article, "date").trim(),
-            s(article, "url")
-        );
+    for (i, (url, title)) in articles.iter().enumerate() {
+        out += &format!("{}. *{}*\n🔗 {}\n\n", i + 1, truncate_chars(title, 160), url);
     }
-    ctx.reply(out.trim_end().to_owned()).await
+    out += "_Sumber: mui.or.id_";
+    ctx.reply(out).await
 }
 
 /// Nama surah Indonesia yang umum -> nomor, untuk pencarian nama
-/// yang tidak cocok persis dengan englishName api.alquran.cloud.
+/// yang dipakai pengguna (resolusi nama murni lokal).
 const SURAH_ALIASES: &[(&str, u64)] = &[
     ("fatihah", 1), ("baqarah", 2), ("imran", 3), ("nisa", 4),
     ("maidah", 5), ("anam", 6), ("araf", 7), ("anfal", 8),
@@ -694,9 +946,105 @@ fn norm_name(x: &str) -> String {
         .collect()
 }
 
+struct Ayat {
+    arab: String,
+    latin: String,
+    arti: String,
+}
+
+/// Isi `<p ...>` pertama sesudah penanda `marker` di dalam chunk.
+fn p_after(chunk: &str, marker: &str) -> String {
+    let Some(pos) = chunk.find(marker) else {
+        return String::new();
+    };
+    let after = &chunk[pos..];
+    let Some(gt) = after.find('>') else {
+        return String::new();
+    };
+    let body = &after[gt + 1..];
+    let end = body.find("</p>").unwrap_or(body.len());
+    html_to_text(&body[..end]).replace('\n', " ")
+}
+
+/// Ekstrak ayat-ayat dari halaman surat equran.id: tiap ayat ada di
+/// `<div id="ayat-N"><article ...>` berisi <p lang="ar"> (Arab),
+/// <p class="...italic..."> (latin), <p class="max-w-3xl..."> (arti).
+fn extract_equran_ayat(html: &str) -> Vec<Ayat> {
+    let mut out = Vec::new();
+    for chunk in html.split("id=\"ayat-").skip(1) {
+        // Batasi chunk sampai awal ayat berikutnya sudah ditangani
+        // split; cukup ambil 4000 char pertama supaya p_after tidak
+        // nyasar ke footer.
+        // Header tiap ayat (tombol/svg) bisa ~6 KB sebelum teks Arab.
+        let mut end = chunk.len().min(24_000);
+        while !chunk.is_char_boundary(end) {
+            end -= 1;
+        }
+        let chunk = &chunk[..end];
+        let Some(arab_pos) = chunk.find("lang=\"ar\"") else {
+            continue;
+        };
+        // Latin & arti dicari sesudah teks Arab supaya tidak nyasar
+        // ke class tombol di header ayat.
+        let tail = &chunk[arab_pos..];
+        let arab = p_after(tail, "lang=\"ar\"");
+        if arab.is_empty() {
+            continue;
+        }
+        out.push(Ayat {
+            arab,
+            latin: p_after(tail, "italic"),
+            arti: p_after(tail, "max-w-3xl"),
+        });
+    }
+    out
+}
+
+/// Nama surat dari <h1> halaman equran.id.
+fn extract_equran_name(html: &str) -> String {
+    between(html, "<h1", "</h1>")
+        .map(|h| {
+            let body = h.split_once('>').map(|(_, b)| b).unwrap_or(h);
+            html_to_text(body).replace('\n', " ")
+        })
+        .unwrap_or_default()
+}
+
+/// Baris info header equran.id, mis. "Pembukaan · 7 ayat · Mekah".
+fn extract_equran_info(html: &str, total: usize, name: &str) -> String {
+    let text = html_to_text(html);
+    let needle = format!("· {total} ayat ·");
+    if let Some(pos) = text.find(&needle) {
+        let before = &text[..pos];
+        // Arti surat ada sesudah nama surat, sebelum "· N ayat ·".
+        let meaning = before
+            .rsplit(name)
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let meaning = if meaning.is_empty() || meaning.chars().count() > 40 {
+            name.to_owned()
+        } else {
+            meaning
+        };
+        let after = &text[pos + needle.len()..];
+        let place = after
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| !c.is_alphabetic());
+        if !place.is_empty() {
+            return format!("{meaning} · {total} ayat · {place}");
+        }
+    }
+    format!("{total} ayat")
+}
+
 /// `.quran <nomor|nama> [ayat|ayat-ayat]` / `.surah 36` / `.ayat 2:255`.
-/// Sumber lama men-scrape quran.nu.or.id dan api.siputzx; di sini pakai
-/// api.alquran.cloud (tanpa key): teks Utsmani + transliterasi + arti ID.
+/// Men-scrape halaman surat equran.id (HTML SSR: Arab + latin +
+/// terjemahan Indonesia), tanpa cache.
 async fn quran(ctx: &Ctx) -> anyhow::Result<()> {
     let text = ctx.text.trim().to_owned();
     if text.is_empty() {
@@ -707,7 +1055,6 @@ async fn quran(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    // Pisahkan rentang ayat di akhir: "2:255", "36 1-10", "al mulk 1".
     let (surah_query, range) = parse_surah_query(&text);
     let number = if let Ok(n) = surah_query.parse::<u64>() {
         if !(1..=114).contains(&n) {
@@ -717,84 +1064,65 @@ async fn quran(ctx: &Ctx) -> anyhow::Result<()> {
     } else {
         let q = norm_name(&surah_query);
         let q_bare = q.strip_prefix("al").unwrap_or(&q).to_owned();
-        if let Some((_, n)) = SURAH_ALIASES
+        match SURAH_ALIASES
             .iter()
             .find(|(name, _)| *name == q || *name == q_bare)
-        {
-            *n
-        } else {
-            // Cocokkan ke daftar surah resmi (englishName).
-            let meta = get_json("https://api.alquran.cloud/v1/surah").await?;
-            let found = meta
-                .get("data")
-                .and_then(Value::as_array)
-                .and_then(|list| {
-                    list.iter().find(|item| {
-                        let name = norm_name(s(item, "englishName"));
-                        name == q || name == q_bare || name.contains(&q_bare)
-                    })
-                })
-                .and_then(|item| item.get("number"))
-                .and_then(Value::as_u64);
-            match found {
-                Some(n) => n,
-                None => {
-                    return ctx
-                        .reply(format!(
-                            "❌ Surah *{surah_query}* tidak ditemukan. Coba nomornya, mis. `{}surah 36`.",
-                            pfx(ctx)
-                        ))
-                        .await
-                }
+            .or_else(|| {
+                SURAH_ALIASES
+                    .iter()
+                    .find(|(name, _)| name.contains(&q_bare) && q_bare.len() >= 4)
+            }) {
+            Some((_, n)) => *n,
+            None => {
+                return ctx
+                    .reply(format!(
+                        "❌ Surah *{surah_query}* tidak ditemukan. Coba nomornya, mis. `{}surah 36`.",
+                        pfx(ctx)
+                    ))
+                    .await
             }
         }
     };
 
-    let url = format!(
-        "https://api.alquran.cloud/v1/surah/{number}/editions/quran-uthmani,en.transliteration,id.indonesian"
-    );
-    let data = get_json(&url).await?;
-    let editions = data
-        .get("data")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if editions.len() < 3 {
+    let url = format!("https://equran.id/surat/{number}");
+    let html = match get_html(&url).await {
+        Ok(h) => h,
+        Err(e) => {
+            return ctx
+                .reply(format!(
+                    "❌ Gagal mengambil teks surah dari equran.id.\n> {e}\n> Coba lagi nanti ya."
+                ))
+                .await
+        }
+    };
+    let ayahs = extract_equran_ayat(&html);
+    if ayahs.is_empty() {
         return ctx
-            .reply("❌ Gagal mengambil teks surah. Coba lagi nanti.")
+            .reply("❌ Gagal membaca teks surah dari equran.id. Coba lagi nanti.")
             .await;
     }
-    let (arab, latin, arti) = (&editions[0], &editions[1], &editions[2]);
-    let total = arab
-        .get("numberOfAyahs")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let total = ayahs.len() as u64;
     let (from, to) = match range {
         Some((a, b)) => (a.max(1), b.min(total)),
         None => (1, total),
     };
     if from > to || from > total {
         return ctx
-            .reply(format!(
-                "❌ Ayat tidak valid. Surah ini punya {total} ayat."
-            ))
+            .reply(format!("❌ Ayat tidak valid. Surah ini punya {total} ayat."))
             .await;
     }
-    let ayahs = |edition: &Value| {
-        edition
-            .get("ayahs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
+    let name = {
+        let n = extract_equran_name(&html);
+        if n.is_empty() {
+            format!("Surat {number}")
+        } else {
+            n
+        }
     };
-    let (arab_ayahs, latin_ayahs, arti_ayahs) = (ayahs(arab), ayahs(latin), ayahs(arti));
-
     let mut out = format!(
-        "📖 *{} ({})*\n{} • {} ayat{}\n\n",
-        s(arab, "englishName"),
-        s(arab, "name"),
-        s(arab, "englishNameTranslation"),
-        total,
+        "📖 *{}*\n{}{}\n\n",
+        name,
+        extract_equran_info(&html, ayahs.len(), &name),
         if range.is_some() {
             format!(" • menampilkan ayat {from}-{to}")
         } else {
@@ -803,13 +1131,13 @@ async fn quran(ctx: &Ctx) -> anyhow::Result<()> {
     );
     let mut truncated = false;
     for i in (from - 1)..to {
-        let idx = i as usize;
+        let ayat = &ayahs[i as usize];
         let block = format!(
             "۝ *Ayat {}*\n{}\n_{}_\n{}\n\n",
             i + 1,
-            arab_ayahs.get(idx).map(|a| s(a, "text").trim()).unwrap_or(""),
-            latin_ayahs.get(idx).map(|a| s(a, "text").trim()).unwrap_or(""),
-            arti_ayahs.get(idx).map(|a| s(a, "text").trim()).unwrap_or(""),
+            ayat.arab.trim(),
+            ayat.latin.trim(),
+            ayat.arti.trim(),
         );
         if out.chars().count() + block.chars().count() > 12_000 {
             truncated = true;
@@ -826,6 +1154,7 @@ async fn quran(ctx: &Ctx) -> anyhow::Result<()> {
             (from + 9).min(total)
         );
     }
+    out += "\n_Sumber: equran.id_";
     ctx.reply(out.trim_end().to_owned()).await
 }
 
@@ -1566,10 +1895,34 @@ async fn hitungwrmlbb(ctx: &Ctx) -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------- info
 
-/// `.kurs <jumlah> <dari> <ke>`: open.er-api.com, tanpa key.
+/// Ekstrak tabel kurs kursdollar.org: baris `USD ↑ | beli | jual |
+/// tengah | spot` -> (kode, kurs tengah vs IDR).
+fn extract_kurs_table(html: &str) -> Vec<(String, f64)> {
+    let mut out: Vec<(String, f64)> = Vec::new();
+    for row in extract_table_rows(html) {
+        if row.len() < 4 {
+            continue;
+        }
+        let code: String = row[0]
+            .chars()
+            .take_while(|c| c.is_ascii_alphabetic())
+            .collect();
+        if code.len() != 3 || out.iter().any(|(c, _)| *c == code) {
+            continue;
+        }
+        // Kolom tengah adalah sel ke-4 (indeks 3).
+        if let Some(rate) = parse_id_number(&row[3]).filter(|r| *r > 0.0) {
+            out.push((code, rate));
+        }
+    }
+    out
+}
+
+/// `.kurs <jumlah> <dari> <ke>`: men-scrape tabel kurs tengah
+/// kursdollar.org (vs IDR), konversi silang lewat IDR.
+/// Tanpa argumen: tampilkan kurs mata uang utama vs IDR.
 async fn kurs(ctx: &Ctx) -> anyhow::Result<()> {
     let amount = ctx.args.first().and_then(|a| {
-        // Terima gaya Indonesia: 1.000,50 maupun 1000.50.
         let cleaned = if a.contains(',') {
             a.replace('.', "").replace(',', ".")
         } else {
@@ -1588,36 +1941,57 @@ async fn kurs(ctx: &Ctx) -> anyhow::Result<()> {
         .map(|a| a.to_uppercase())
         .unwrap_or_else(|| "IDR".into());
     let valid_code = |c: &str| c.len() == 3 && c.chars().all(|x| x.is_ascii_alphabetic());
-    let Some(amount) = amount.filter(|a| *a > 0.0) else {
-        return ctx
-            .reply(format!(
-                "💱 *KONVERSI MATA UANG REAL-TIME*\n\n> Format: `{p}kurs <jumlah> <DARI> <KE>`\n> Contoh: `{p}kurs 50 USD IDR`\n> Kode populer: USD, IDR, MYR, SGD, JPY, EUR, GBP, SAR, KRW",
-                p = pfx(ctx)
-            ))
-            .await;
+    let show_table = amount.filter(|a| *a > 0.0).is_none() || !valid_code(&from) || !valid_code(&to);
+
+    let html = match get_html("https://kursdollar.org/").await {
+        Ok(h) => h,
+        Err(e) => {
+            return ctx
+                .reply(format!(
+                    "❌ Gagal mengambil kurs dari kursdollar.org.\n> {e}\n> Coba lagi nanti ya."
+                ))
+                .await
+        }
     };
-    if !valid_code(&from) || !valid_code(&to) {
+    let table = extract_kurs_table(&html);
+    if table.is_empty() {
         return ctx
-            .reply(format!(
-                "💱 *KONVERSI MATA UANG REAL-TIME*\n\n> Format: `{p}kurs <jumlah> <DARI> <KE>`\n> Contoh: `{p}kurs 50 USD IDR`",
-                p = pfx(ctx)
-            ))
+            .reply("❌ Tabel kurs tidak terbaca dari kursdollar.org. Coba lagi nanti.")
             .await;
     }
-    let data = get_json(&format!("https://open.er-api.com/v6/latest/{from}")).await?;
-    let rate = data
-        .get("rates")
-        .and_then(|r| r.get(&to))
-        .and_then(Value::as_f64);
-    let Some(rate) = rate.filter(|_| s(&data, "result") == "success") else {
+    if show_table {
+        let mut out = String::from("💱 *KURS MATA UANG vs IDR*\n> Kurs tengah Bank Indonesia\n\n");
+        for code in ["USD", "SGD", "EUR", "GBP", "JPY", "AUD", "MYR", "SAR", "CNY", "HKD", "KRW"] {
+            if let Some((_, rate)) = table.iter().find(|(c, _)| c == code) {
+                out += &format!("• 1 {code} = Rp {}\n", format_id(*rate, 2));
+            }
+        }
+        out += &format!(
+            "\n> Konversi: `{p}kurs <jumlah> <DARI> <KE>`\n> Contoh: `{p}kurs 50 USD IDR`\n_Sumber: kursdollar.org_",
+            p = pfx(ctx)
+        );
+        return ctx.reply(out).await;
+    }
+    let amount = amount.unwrap_or(0.0);
+    let rate_of = |code: &str| -> Option<f64> {
+        if code == "IDR" {
+            Some(1.0)
+        } else {
+            table.iter().find(|(c, _)| c == code).map(|(_, r)| *r)
+        }
+    };
+    let (Some(from_idr), Some(to_idr)) = (rate_of(&from), rate_of(&to)) else {
+        let known: Vec<&str> = table.iter().map(|(c, _)| c.as_str()).collect();
         return ctx
             .reply(format!(
-                "❌ Kode mata uang *{from}* atau *{to}* tidak valid."
+                "❌ Kode mata uang *{from}* atau *{to}* tidak ada di tabel kurs.\n> Yang tersedia: IDR, {}",
+                known.join(", ")
             ))
             .await;
     };
+    let rate = from_idr / to_idr;
     ctx.reply(format!(
-        "💱 *HASIL KONVERSI KURS*\n\n• *Dari*: {} {from}\n• *Ke*: *{} {to}*\n• *Rate*: 1 {from} = {} {to}",
+        "💱 *HASIL KONVERSI KURS*\n\n• *Dari*: {} {from}\n• *Ke*: *{} {to}*\n• *Rate*: 1 {from} = {} {to}\n\n_Sumber: kursdollar.org (kurs tengah BI)_",
         format_id(amount, 3),
         format_id(amount * rate, 2),
         format_id(rate, 4)
@@ -1625,89 +1999,262 @@ async fn kurs(ctx: &Ctx) -> anyhow::Result<()> {
     .await
 }
 
-/// `.gempa`: gempa terkini BMKG (data terbuka, tanpa key), lengkap
-/// dengan gambar shakemap bila tersedia.
-async fn gempa(ctx: &Ctx) -> anyhow::Result<()> {
-    let data = get_json("https://data.bmkg.go.id/DataMKG/TEWS/autogempa.json").await?;
-    let g = data
-        .pointer("/Infogempa/gempa")
-        .cloned()
-        .unwrap_or(Value::Null);
-    if g.is_null() {
-        return ctx
-            .reply("❌ Data gempa BMKG kosong. Coba lagi nanti.")
-            .await;
-    }
-    let dirasakan = s(&g, "Dirasakan");
-    let text = format!(
-        "🌍 *Info Gempa Terkini — BMKG*\n\n> 📅 Tanggal: *{}*\n> 🕐 Jam: *{}*\n> 📐 Koordinat: *{}*\n> 📍 Lintang: *{}*\n> 📍 Bujur: *{}*\n> 💥 Magnitude: *{}*\n> 🔽 Kedalaman: *{}*\n> 🗺️ Wilayah: *{}*\n> ⚠️ Potensi: *{}*{}",
-        s(&g, "Tanggal"),
-        s(&g, "Jam"),
-        s(&g, "Coordinates"),
-        s(&g, "Lintang"),
-        s(&g, "Bujur"),
-        s(&g, "Magnitude"),
-        s(&g, "Kedalaman"),
-        s(&g, "Wilayah"),
-        s(&g, "Potensi"),
-        if dirasakan.is_empty() {
-            "\n\n_Sumber: BMKG Indonesia_".to_owned()
-        } else {
-            format!("\n> 🏠 Dirasakan: *{dirasakan}*\n\n_Sumber: BMKG Indonesia_")
-        }
-    );
-    let shakemap = s(&g, "Shakemap");
-    if !shakemap.is_empty() {
-        let url = format!("https://data.bmkg.go.id/DataMKG/TEWS/{shakemap}");
-        if send_image_url(ctx, &url, &text).await {
-            return Ok(());
-        }
-    }
-    ctx.reply(text).await
+#[derive(Default, Debug, PartialEq)]
+struct GempaInfo {
+    waktu: String,
+    magnitude: String,
+    kedalaman: String,
+    koordinat: String,
+    lokasi: String,
+    potensi: String,
+    dirasakan: String,
+    shakemap: String,
 }
 
-/// `.harilibur`: hari libur & nasional mendatang (endpoint sumber lama,
-/// tanpa apikey di URL).
-async fn harilibur(ctx: &Ctx) -> anyhow::Result<()> {
-    let data = get_json("https://api.nexray.eu.cc/information/hari-libur").await?;
-    if data.get("status").and_then(Value::as_bool) != Some(true) {
-        return ctx
-            .reply("⚠️ Gagal mengambil informasi hari libur saat ini.")
-            .await;
+/// Ambil nilai sesudah label pada teks bersih, mis. "Magnitude 5.2"
+/// atau "Magnitude: 5.2". Berhenti di label berikutnya / akhir baris.
+fn label_value(text: &str, labels: &[&str]) -> String {
+    for label in labels {
+        if let Some(pos) = text.find(label) {
+            let after = text[pos + label.len()..].trim_start_matches([':', ' ', '\t']);
+            let mut value = after.lines().next().unwrap_or("").trim().to_owned();
+            // Potong bila label lain ikut terbawa dalam satu baris.
+            for other in [
+                "Magnitude", "Kedalaman", "Koordinat", "Lokasi", "Wilayah", "Potensi",
+                "Dirasakan", "Waktu", "Tanggal", "Jam",
+            ] {
+                if other != *label {
+                    if let Some(cut) = value.find(other) {
+                        if cut > 0 {
+                            value.truncate(cut);
+                        }
+                    }
+                }
+            }
+            let value = value.trim().trim_end_matches(['|', '·', '-']).trim().to_owned();
+            if !value.is_empty() && value.chars().count() <= 160 {
+                return value;
+            }
+        }
     }
-    let r = data.get("result").cloned().unwrap_or(Value::Null);
-    let mut caption = String::from("📅 *HARI LIBUR & NASIONAL MENDATANG* 📅\n\n");
-    if let Some(events) = r
-        .pointer("/hari_ini/events")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-    {
+    String::new()
+}
+
+/// Ekstrak info gempa dari halaman HTML BMKG (label teks + URL
+/// gambar shakemap bila ada di HTML).
+fn extract_bmkg_gempa(html: &str) -> GempaInfo {
+    let text = html_to_text(html);
+    let shakemap = between_all(html, "https://", "\"")
+        .into_iter()
+        .chain(between_all(html, "https://", "'"))
+        .map(|u| format!("https://{}", u.trim()))
+        .find(|u| {
+            let l = u.to_lowercase();
+            (l.contains("shakemap") || l.contains("autogempa"))
+                && (l.ends_with(".jpg") || l.ends_with(".png") || l.ends_with(".jpeg"))
+        })
+        .unwrap_or_default();
+    GempaInfo {
+        waktu: label_value(&text, &["Waktu Gempa", "Waktu", "Tanggal"]),
+        magnitude: label_value(&text, &["Magnitude", "Magnitudo"]),
+        kedalaman: label_value(&text, &["Kedalaman"]),
+        koordinat: label_value(&text, &["Koordinat", "Coordinates"]),
+        lokasi: label_value(&text, &["Lokasi", "Wilayah", "Pusat gempa"]),
+        potensi: label_value(&text, &["Potensi"]),
+        dirasakan: label_value(&text, &["Dirasakan"]),
+        shakemap,
+    }
+}
+
+/// Fallback bila BMKG memblokir: headline gempa terbaru dari halaman
+/// tag Kompas.com (scrape HTML).
+fn extract_kompas_gempa(html: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (href, text) in extract_anchors(html) {
+        if !href.contains("kompas.com/read/") || text.chars().count() < 25 {
+            continue;
+        }
+        if !text.to_lowercase().contains("gempa") {
+            continue;
+        }
+        if out.iter().any(|(u, _)| *u == href) {
+            continue;
+        }
+        out.push((href, text));
+        if out.len() >= 5 {
+            break;
+        }
+    }
+    out
+}
+
+/// `.gempa`: gempa terkini dengan men-scrape halaman BMKG; bila BMKG
+/// memblokir bot, fallback ke headline gempa Kompas.com.
+async fn gempa(ctx: &Ctx) -> anyhow::Result<()> {
+    if let Ok(html) = get_html("https://www.bmkg.go.id/gempabumi/").await {
+        let g = extract_bmkg_gempa(&html);
+        if !g.magnitude.is_empty() || !g.lokasi.is_empty() {
+            let mut lines = vec!["🌍 *Info Gempa Terkini — BMKG*".to_owned(), String::new()];
+            for (emoji, label, value) in [
+                ("🕐", "Waktu", &g.waktu),
+                ("💥", "Magnitude", &g.magnitude),
+                ("🔽", "Kedalaman", &g.kedalaman),
+                ("📐", "Koordinat", &g.koordinat),
+                ("🗺️", "Wilayah", &g.lokasi),
+                ("⚠️", "Potensi", &g.potensi),
+                ("🏠", "Dirasakan", &g.dirasakan),
+            ] {
+                if !value.is_empty() {
+                    lines.push(format!("> {emoji} {label}: *{value}*"));
+                }
+            }
+            lines.push(String::new());
+            lines.push("_Sumber: BMKG Indonesia_".to_owned());
+            let text = lines.join("\n");
+            if !g.shakemap.is_empty() && send_image_url(ctx, &g.shakemap, &text).await {
+                return Ok(());
+            }
+            return ctx.reply(text).await;
+        }
+    }
+    // BMKG tidak terbaca (sering memblokir IP datacenter): fallback.
+    match get_html("https://www.kompas.com/tag/gempa-bumi").await {
+        Ok(html) => {
+            let items = extract_kompas_gempa(&html);
+            if items.is_empty() {
+                return ctx
+                    .reply("❌ Data gempa BMKG tidak terbaca saat ini. Coba lagi nanti ya.")
+                    .await;
+            }
+            let mut out = String::from(
+                "🌍 *Info Gempa Terkini*\n> Halaman BMKG sedang tidak bisa diakses bot, ini berita gempa terbaru:\n\n",
+            );
+            for (i, (url, title)) in items.iter().enumerate() {
+                out += &format!("{}. *{}*\n🔗 {}\n\n", i + 1, truncate_chars(title, 160), url);
+            }
+            out += "_Sumber: Kompas.com (tag gempa bumi)_";
+            ctx.reply(out).await
+        }
+        Err(e) => {
+            ctx.reply(format!(
+                "❌ Gagal mengambil info gempa.\n> {e}\n> Coba lagi nanti ya."
+            ))
+            .await
+        }
+    }
+}
+
+/// Hari libur nasional + cuti bersama 2026 (SKB 3 Menteri
+/// 19 September 2025), ditanam lokal: (bulan, tanggal, nama, cuti?).
+/// Perbarui tabel ini tiap tahun saat SKB tahun berikutnya terbit.
+const HARI_LIBUR_2026: &[(u32, u32, &str, bool)] = &[
+    (1, 1, "Tahun Baru 2026 Masehi", false),
+    (1, 16, "Isra Mikraj Nabi Muhammad SAW", false),
+    (2, 16, "Cuti Bersama Tahun Baru Imlek 2577 Kongzili", true),
+    (2, 17, "Tahun Baru Imlek 2577 Kongzili", false),
+    (3, 18, "Cuti Bersama Hari Suci Nyepi (Tahun Baru Saka 1948)", true),
+    (3, 19, "Hari Suci Nyepi (Tahun Baru Saka 1948)", false),
+    (3, 20, "Cuti Bersama Idulfitri 1447 Hijriah", true),
+    (3, 21, "Idulfitri 1447 Hijriah (hari pertama)", false),
+    (3, 22, "Idulfitri 1447 Hijriah (hari kedua)", false),
+    (3, 23, "Cuti Bersama Idulfitri 1447 Hijriah", true),
+    (3, 24, "Cuti Bersama Idulfitri 1447 Hijriah", true),
+    (4, 3, "Wafat Yesus Kristus", false),
+    (4, 5, "Kebangkitan Yesus Kristus (Paskah)", false),
+    (5, 1, "Hari Buruh Internasional", false),
+    (5, 14, "Kenaikan Yesus Kristus", false),
+    (5, 15, "Cuti Bersama Kenaikan Yesus Kristus", true),
+    (5, 27, "Iduladha 1447 Hijriah", false),
+    (5, 28, "Cuti Bersama Iduladha 1447 Hijriah", true),
+    (5, 31, "Hari Raya Waisak 2570 BE", false),
+    (6, 1, "Hari Lahir Pancasila", false),
+    (6, 16, "1 Muharam Tahun Baru Islam 1448 Hijriah", false),
+    (8, 17, "Proklamasi Kemerdekaan", false),
+    (8, 25, "Maulid Nabi Muhammad SAW", false),
+    (12, 24, "Cuti Bersama Kelahiran Yesus Kristus (Natal)", true),
+    (12, 25, "Kelahiran Yesus Kristus (Natal)", false),
+];
+
+const NAMA_BULAN: &[&str] = &[
+    "Januari", "Februari", "Maret", "April", "Mei", "Juni", "Juli", "Agustus",
+    "September", "Oktober", "November", "Desember",
+];
+
+/// Hari sejak epoch Unix untuk tanggal sipil (algoritma Hinnant).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Kebalikan `days_from_civil`: (tahun, bulan, tanggal).
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// Tanggal hari ini di WIB (UTC+7) sebagai hari sejak epoch.
+fn today_wib_days() -> i64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    (secs + 7 * 3600).div_euclid(86_400)
+}
+
+/// `.harilibur`: hari libur & cuti bersama mendatang dari tabel
+/// lokal 2026 (SKB 3 Menteri).
+async fn harilibur(ctx: &Ctx) -> anyhow::Result<()> {
+    let today = today_wib_days();
+    let (year, _, _) = civil_from_days(today);
+    let mut caption = String::from("📅 *HARI LIBUR & NASIONAL MENDATANG* 📅\n");
+    caption += "> Data lokal: SKB 3 Menteri tahun 2026\n\n";
+    if year > 2026 {
+        caption += "⚠️ Tabel lokal baru sampai 2026, SKB tahun berjalan belum ditanam.\n\n";
+    }
+    let upcoming: Vec<(i64, u32, u32, &str, bool)> = HARI_LIBUR_2026
+        .iter()
+        .map(|(m, d, name, cuti)| (days_from_civil(2026, *m, *d), *m, *d, *name, *cuti))
+        .filter(|(days, ..)| *days >= today)
+        .collect();
+    if upcoming.is_empty() {
+        caption += "Tidak ada hari libur tersisa di tabel 2026.";
+        return ctx.reply(caption).await;
+    }
+    let today_events: Vec<_> = upcoming.iter().filter(|(days, ..)| *days == today).collect();
+    if !today_events.is_empty() {
         caption += "*Hari Ini*\n";
-        for item in events.iter().take(5) {
-            caption += &format!("- {}\n", field(item, "event"));
+        for (_, _, _, name, _) in &today_events {
+            caption += &format!("- {name}\n");
         }
         caption += "\n";
     }
-    for (key, title) in [
-        ("hari_libur", "Hari Libur Mendatang"),
-        ("event_nasional", "Hari Nasional Mendatang"),
-    ] {
-        if let Some(items) = r
-            .pointer(&format!("/mendatang/{key}"))
-            .and_then(Value::as_array)
-            .filter(|a| !a.is_empty())
-        {
-            caption += &format!("*{title}*\n");
-            for item in items.iter().take(5) {
-                caption += &format!(
-                    "- {}: {} ({} hari lagi)\n",
-                    s(item, "date"),
-                    s(item, "event"),
-                    field(item, "daysUntil")
-                );
+    caption += "*Hari Libur Mendatang*\n";
+    for (days, m, d, name, _) in upcoming.iter().take(8) {
+        let left = days - today;
+        caption += &format!(
+            "- {} {} 2026: {} ({})\n",
+            d,
+            NAMA_BULAN[(*m - 1) as usize],
+            name,
+            if left == 0 {
+                "hari ini".to_owned()
+            } else {
+                format!("{left} hari lagi")
             }
-            caption += "\n";
-        }
+        );
     }
     ctx.reply(caption.trim_end().to_owned()).await
 }
@@ -1825,69 +2372,193 @@ async fn berita(ctx: &Ctx) -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------- search
 
-/// `.npm <query>`: cari package di registry.npmjs.com (tanpa key).
+struct NpmInfo {
+    name: String,
+    version: String,
+    description: String,
+    license: String,
+    keywords: String,
+}
+
+/// Ekstrak info package dari halaman jsDelivr
+/// (www.jsdelivr.com/package/npm/<nama>): <h1>, deskripsi, versi,
+/// lisensi, keywords. Halaman npmjs.com sendiri memblokir bot (403),
+/// jsDelivr menampilkan data package yang sama.
+fn extract_jsdelivr_package(html: &str) -> Option<NpmInfo> {
+    let name = between(html, "<h1", "</h1>")
+        .map(|h| {
+            let body = h.split_once('>').map(|(_, b)| b).unwrap_or(h);
+            html_to_text(body).replace('\n', " ")
+        })
+        .unwrap_or_default();
+    if name.is_empty() {
+        return None;
+    }
+    let description = between(html, "package-description\">", "</p>")
+        .map(|d| html_to_text(d).replace('\n', " "))
+        .unwrap_or_default();
+    let version = between(html, "Version <span>", "</span>")
+        .map(|v| html_to_text(v))
+        .unwrap_or_default();
+    let license = between(html, "License <span>", "</span>")
+        .map(|v| html_to_text(v))
+        .unwrap_or_default();
+    let keywords = between(html, "package-keywords_list\">", "</div>")
+        .map(|k| {
+            html_to_text(k)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    Some(NpmInfo {
+        name,
+        version,
+        description,
+        license,
+        keywords,
+    })
+}
+
+/// `.npm <nama package>`: info package npm dengan men-scrape halaman
+/// jsDelivr (npmjs.com memblokir bot). Nama persis, mis. `axios`
+/// atau `@scope/nama`.
 async fn npm(ctx: &Ctx) -> anyhow::Result<()> {
     let query = ctx.text.trim().to_owned();
     if query.is_empty() {
         return ctx
             .reply(format!(
-                "⚠️ *CARA PAKAI*\n\n> `{p}npm <query>`\n> Contoh: `{p}npm axios`",
+                "⚠️ *CARA PAKAI*\n\n> `{p}npm <nama package>`\n> Contoh: `{p}npm axios`",
                 p = pfx(ctx)
             ))
             .await;
     }
-    let data = get_json_query(
-        "https://registry.npmjs.com/-/v1/search",
-        &[("text", &query), ("size", "10")],
-    )
-    .await?;
-    let objects = data
-        .get("objects")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if objects.is_empty() {
+    // Nama package npm tidak mengandung spasi; ambil token pertama.
+    let pkg = query.split_whitespace().next().unwrap_or("").to_lowercase();
+    let valid = !pkg.is_empty()
+        && pkg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-._/@".contains(c));
+    if !valid {
         return ctx
             .reply(format!(
-                "❌ *TIDAK DITEMUKAN*\n\n> Package \"{query}\" tidak ditemukan"
+                "❌ Nama package tidak valid.\n> Contoh: `{}npm axios`",
+                pfx(ctx)
             ))
             .await;
     }
-    let mut text = String::from("📦 *NPM SEARCH*\n\n");
-    text += &format!("> Query: `{query}`\n");
-    text += &format!("> Found: {} packages\n\n", field(&data, "total"));
-    for (i, item) in objects.iter().take(8).enumerate() {
-        let pkg = item.get("package").cloned().unwrap_or(Value::Null);
-        let score = (item
-            .pointer("/score/final")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-            * 100.0)
-            .round() as i64;
-        text += &format!("{}. *{}*\n", i + 1, field(&pkg, "name"));
-        text += &format!("> 📌 v{}\n", field(&pkg, "version"));
-        if let Some(desc) = pkg.get("description").and_then(Value::as_str) {
-            text += &format!("> 📝 {}\n", truncate_chars(desc, 80));
+    let url = format!("https://www.jsdelivr.com/package/npm/{pkg}");
+    let html = match get_html(&url).await {
+        Ok(h) => h,
+        Err(e) => {
+            return ctx
+                .reply(format!(
+                    "❌ *TIDAK DITEMUKAN*\n\n> Package \"{pkg}\" tidak ditemukan atau halaman sumber tidak bisa diakses.\n> {e}"
+                ))
+                .await
         }
-        let link = pkg
-            .pointer("/links/npm")
-            .and_then(Value::as_str)
-            .unwrap_or("-");
-        text += &format!("> 🔗 {link}\n");
-        if let Some(author) = pkg
-            .pointer("/publisher/username")
-            .and_then(Value::as_str)
-            .or_else(|| pkg.pointer("/author/name").and_then(Value::as_str))
-        {
-            text += &format!("> 👤 {author}\n");
-        }
-        text += &format!("> ⭐ Score: {score}%\n\n");
+    };
+    let Some(info) = extract_jsdelivr_package(&html) else {
+        return ctx
+            .reply(format!(
+                "❌ *TIDAK DITEMUKAN*\n\n> Package \"{pkg}\" tidak ditemukan"
+            ))
+            .await;
+    };
+    let mut text = String::from("📦 *NPM PACKAGE*\n\n");
+    text += &format!("1. *{}*\n", info.name);
+    if !info.version.is_empty() {
+        text += &format!("> 📌 v{}\n", info.version);
     }
-    ctx.reply(text.trim_end().to_owned()).await
+    if !info.description.is_empty() {
+        text += &format!("> 📝 {}\n", truncate_chars(&info.description, 160));
+    }
+    text += &format!("> 🔗 https://www.npmjs.com/package/{pkg}\n");
+    if !info.license.is_empty() {
+        text += &format!("> ⚖️ License: {}\n", info.license);
+    }
+    if !info.keywords.is_empty() {
+        text += &format!("> 🏷️ {}\n", truncate_chars(&info.keywords, 120));
+    }
+    text += "\n_Sumber: jsDelivr (data package npm)_";
+    ctx.reply(text).await
 }
 
-/// `.lirik <judul [artis]>`: sumber lama memakai API nexray; di sini
-/// LRCLIB (lrclib.net, tanpa key) dengan bentuk hasil yang sama.
+/// Link lagu pertama dari halaman hasil pencarian AZLyrics.
+fn extract_azlyrics_first(html: &str) -> Option<String> {
+    extract_anchors(html)
+        .into_iter()
+        .map(|(href, _)| href)
+        .find(|href| href.contains("azlyrics.com/lyrics/"))
+}
+
+/// Judul + lirik dari halaman lagu AZLyrics: lirik ada di <div>
+/// sesudah komentar penanda penggunaan, baris dipisah <br>.
+fn extract_azlyrics_song(html: &str) -> (String, String, String) {
+    let title_tag = between(html, "<title>", "</title>")
+        .map(|t| decode_entities(t).trim().to_owned())
+        .unwrap_or_default();
+    // Format: Artis - Lirik lagu "Judul" | Lyrics at AZLyrics.com
+    // atau: Artis - "Judul" | Lyrics at AZLyrics.com
+    let (artist, title) = match title_tag.split_once(" - ") {
+        Some((a, rest)) => {
+            let t = between(rest, "\"", "\"").unwrap_or(rest).to_owned();
+            (a.trim().to_owned(), t)
+        }
+        None => (String::new(), title_tag.clone()),
+    };
+    let lyrics = html
+        .find("Usage of azlyrics")
+        .and_then(|pos| html[pos..].find("-->").map(|e| &html[pos + e + 3..]))
+        .and_then(|after| between(after, "<div>", "</div>"))
+        .map(html_to_text)
+        .unwrap_or_default();
+    (artist, title, lyrics)
+}
+
+/// Fallback lyrics.com: hasil pencarian memuat cuplikan lirik di
+/// <pre class="lyric-body" onclick="location.href='.../Artist/Title'">
+fn extract_lyricscom_snippet(html: &str, query: &str) -> Option<(String, String, String)> {
+    let tokens: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .filter(|t| t.len() > 2)
+        .map(str::to_owned)
+        .collect();
+    let mut best: Option<(usize, String, String, String)> = None;
+    for chunk in html.split("<pre class=\"lyric-body\"").skip(1) {
+        let Some(href) = between(chunk, "location.href='", "'") else {
+            continue;
+        };
+        let Some(body) = between(chunk, ">", "</pre>") else {
+            continue;
+        };
+        let lyrics = html_to_text(body);
+        if lyrics.chars().count() < 80 {
+            continue;
+        }
+        // href: https://www.lyrics.com/lyric/123/Artist+Name/Title
+        let parts: Vec<&str> = href.trim_end_matches('/').split('/').collect();
+        let (artist, title) = if parts.len() >= 2 {
+            (
+                parts[parts.len() - 2].replace('+', " "),
+                parts[parts.len() - 1].replace('+', " "),
+            )
+        } else {
+            (String::new(), String::new())
+        };
+        let hay = format!("{} {}", artist.to_lowercase(), title.to_lowercase());
+        let score = tokens.iter().filter(|t| hay.contains(t.as_str())).count();
+        if best.as_ref().is_none_or(|(s, ..)| score > *s) {
+            best = Some((score, artist, title, lyrics));
+        }
+    }
+    best.map(|(_, a, t, l)| (a, t, l))
+}
+
+/// `.lirik <judul [artis]>`: scrape AZLyrics (pencarian + halaman
+/// lagu); bila subdomain pencariannya tidak terjangkau, fallback ke
+/// cuplikan lirik lyrics.com.
 async fn lirik(ctx: &Ctx) -> anyhow::Result<()> {
     let query = ctx.text.trim().to_owned();
     if query.is_empty() {
@@ -1898,46 +2569,83 @@ async fn lirik(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    let data = get_json_query("https://lrclib.net/api/search", &[("q", &query)]).await?;
-    let results = data.as_array().cloned().unwrap_or_default();
-    let found = results
-        .iter()
-        .find(|item| !s(item, "plainLyrics").trim().is_empty());
-    let Some(item) = found else {
-        return ctx
-            .reply(format!(
-                "Waduh, maaf kak 🥺 lirik lagu *{query}* nggak ketemu. Coba kata kunci yang lebih spesifik ya!"
-            ))
-            .await;
-    };
-    let title = {
-        let t = s(item, "trackName");
-        if t.is_empty() {
-            query.as_str()
-        } else {
-            t
+    // Jalur utama: AZLyrics.
+    let search_url = format!(
+        "https://search.azlyrics.com/search.php?q={}",
+        url_encode(&query)
+    );
+    if let Ok(html) = get_html(&search_url).await {
+        if let Some(song_url) = extract_azlyrics_first(&html) {
+            if let Ok(song_html) = get_html(&song_url).await {
+                let (artist, title, lyrics) = extract_azlyrics_song(&song_html);
+                if !lyrics.trim().is_empty() {
+                    return ctx
+                        .reply(format!(
+                            "🎵 *Judul:* {}\n🎤 *Artis:* {}\n\n{}\n\n_Sumber: AZLyrics_",
+                            if title.is_empty() { query.as_str() } else { &title },
+                            if artist.is_empty() { "Tidak diketahui" } else { &artist },
+                            truncate_chars(lyrics.trim(), 6000)
+                        ))
+                        .await;
+                }
+            }
         }
-    };
-    let artist = {
-        let a = s(item, "artistName");
-        if a.is_empty() {
-            "Tidak diketahui"
-        } else {
-            a
-        }
-    };
-    let lyrics = s(item, "plainLyrics").trim();
-    let album = s(item, "albumName");
-    let mut out = format!("🎵 *Judul:* {title}\n🎤 *Artis:* {artist}\n");
-    if !album.is_empty() {
-        out += &format!("💿 *Album:* {album}\n");
     }
-    out += &format!("\n{}\n\n_Sumber: LRCLIB_", truncate_chars(lyrics, 6000));
-    ctx.reply(out).await
+    // Fallback: cuplikan lyrics.com.
+    let url = format!(
+        "https://www.lyrics.com/serp.php?st={}&qtype=1",
+        url_encode(&query)
+    );
+    if let Ok(html) = get_html(&url).await {
+        if let Some((artist, title, lyrics)) = extract_lyricscom_snippet(&html, &query) {
+            return ctx
+                .reply(format!(
+                    "🎵 *Judul:* {}\n🎤 *Artis:* {}\n\n{}\n\n_Sumber: Lyrics.com_",
+                    if title.is_empty() { query.as_str() } else { &title },
+                    if artist.is_empty() { "Tidak diketahui" } else { &artist },
+                    truncate_chars(lyrics.trim(), 6000)
+                ))
+                .await;
+        }
+    }
+    ctx.reply(format!(
+        "Waduh, maaf kak 🥺 lirik lagu *{query}* nggak ketemu. Coba kata kunci yang lebih spesifik ya!"
+    ))
+    .await
 }
 
-/// `.pin2 <query>` (alias pin/pinterest): satu gambar acak Pinterest.
-/// Endpoint sumber lama (siputzx, fallback azbry), keduanya tanpa key.
+/// Ekstrak URL gambar pin dari halaman pencarian Pinterest:
+/// URL i.pinimg.com ukuran 736x (cukup besar, tidak seberat
+/// originals), didedupe, hanya file gambar bersih.
+fn extract_pin_images(html: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in html.split("https://i.pinimg.com/736x/").skip(1) {
+        let path: String = part
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || "/._-".contains(*c))
+            .collect();
+        let lower = path.to_lowercase();
+        if !(lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg")
+            || lower.ends_with(".png")
+            || lower.ends_with(".webp"))
+        {
+            continue;
+        }
+        let url = format!("https://i.pinimg.com/736x/{path}");
+        if !out.contains(&url) {
+            out.push(url);
+        }
+        if out.len() >= 60 {
+            break;
+        }
+    }
+    out
+}
+
+/// `.pin2 <query>` (alias pin/pinterest): satu gambar acak dari
+/// halaman pencarian Pinterest (scrape HTML; UA mobile supaya
+/// Pinterest mengirim SSR berisi URL gambar).
 async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
     let query = ctx.text.trim().to_owned();
     if query.is_empty() {
@@ -1948,53 +2656,21 @@ async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    let mut results: Vec<(String, String)> = Vec::new();
-    if let Ok(v) = get_json_query(
-        "https://api.siputzx.my.id/api/s/pinterest",
-        &[("query", &query)],
-    )
-    .await
-    {
-        results = v
-            .get("data")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|item| {
-                        let img = item.get("image_url")?.as_str()?;
-                        Some((
-                            img.to_owned(),
-                            s(item, "grid_title").to_owned(),
-                        ))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-    }
-    if results.is_empty() {
-        if let Ok(v) = get_json_query(
-            "https://api.azbry.com/api/search/pinterest",
-            &[("query", &query)],
-        )
-        .await
-        {
-            results = v
-                .get("result")
-                .and_then(Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|item| {
-                            let img = item.get("image")?.as_str()?;
-                            Some((
-                                img.replace("/474x/", "/originals/"),
-                                s(item, "title").to_owned(),
-                            ))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
+    let url = format!(
+        "https://id.pinterest.com/search/pins/?q={}",
+        url_encode(&query)
+    );
+    let html = match get_html_ua(&url, MOBILE_UA).await {
+        Ok(h) => h,
+        Err(e) => {
+            return ctx
+                .reply(format!(
+                    "❌ Gagal mengambil gambar dari Pinterest.\n> {e}\n> Coba lagi nanti ya."
+                ))
+                .await
         }
-    }
+    };
+    let results = extract_pin_images(&html);
     if results.is_empty() {
         return ctx
             .reply(format!(
@@ -2003,14 +2679,9 @@ async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
             .await;
     }
     let idx = Rng::seeded().below(results.len());
-    let (image_url, title) = &results[idx];
+    let image_url = &results[idx];
     let caption = format!(
-        "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*{}\n\n> 🔁 Gambar lain: `{}pin2 {query}`",
-        if title.is_empty() {
-            String::new()
-        } else {
-            format!("\n> Judul: {}", truncate_chars(title, 120))
-        },
+        "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*\n\n> 🔁 Gambar lain: `{}pin2 {query}`",
         pfx(ctx)
     );
     if send_image_url(ctx, image_url, &caption).await {
@@ -2019,9 +2690,94 @@ async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
     ctx.reply(format!("{caption}\n\n🔗 {image_url}")).await
 }
 
-/// `.bluearchive-char <nama>`: info karakter Blue Archive dari
-/// api.dotgg.gg (tanpa key). Catatan: saat diport, endpoint ini
-/// menjawab 410 dari jaringan VM — errornya disampaikan apa adanya.
+struct BaInfo {
+    name: String,
+    bio: String,
+    fields: Vec<(String, String)>,
+    image: String,
+}
+
+/// Ekstrak info karakter dari halaman wiki (MediaWiki / Fandom):
+/// <h1>, paragraf pembuka, baris infobox <th>/<td> dan portable
+/// infobox pi-data, gambar og:image.
+fn extract_wiki_character(html: &str) -> Option<BaInfo> {
+    let name = between(html, "<h1", "</h1>")
+        .map(|h| {
+            let body = h.split_once('>').map(|(_, b)| b).unwrap_or(h);
+            html_to_text(body).replace('\n', " ")
+        })
+        .unwrap_or_default();
+    if name.is_empty() || name.to_lowercase().contains("just a moment") {
+        return None;
+    }
+    // Paragraf pembuka: <p> panjang pertama di konten utama.
+    let content = html
+        .split("mw-parser-output")
+        .nth(1)
+        .unwrap_or(html);
+    let mut bio = String::new();
+    for chunk in content.split("<p").skip(1).take(12) {
+        let Some(gt) = chunk.find('>') else { continue };
+        let body = &chunk[gt + 1..];
+        let end = body.find("</p>").unwrap_or(body.len());
+        let text = html_to_text(&body[..end]).replace('\n', " ");
+        if text.chars().count() >= 80 {
+            bio = text;
+            break;
+        }
+    }
+    // Infobox klasik: <tr><th>Label</th><td>Nilai</td></tr>
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for row in extract_table_rows(html) {
+        if row.len() == 2 {
+            let (label, value) = (row[0].trim().to_owned(), row[1].trim().to_owned());
+            if !label.is_empty()
+                && !value.is_empty()
+                && label.chars().count() <= 30
+                && value.chars().count() <= 120
+                && !fields.iter().any(|(l, _)| *l == label)
+            {
+                fields.push((label, value));
+            }
+        }
+        if fields.len() >= 14 {
+            break;
+        }
+    }
+    // Portable infobox (Fandom): pi-data-label / pi-data-value.
+    if fields.is_empty() {
+        for chunk in html.split("pi-data-label").skip(1) {
+            let label = between(chunk, ">", "<")
+                .map(|s| decode_entities(s).trim().to_owned())
+                .unwrap_or_default();
+            let value = between(chunk, "pi-data-value", "</div>")
+                .and_then(|v| v.split_once('>').map(|(_, b)| b))
+                .map(|v| html_to_text(v).replace('\n', " "))
+                .unwrap_or_default();
+            if !label.is_empty() && !value.is_empty() && value.chars().count() <= 120 {
+                fields.push((label, value.trim().to_owned()));
+            }
+            if fields.len() >= 14 {
+                break;
+            }
+        }
+    }
+    let image = meta_content(html, "og:image");
+    if bio.is_empty() && fields.is_empty() {
+        return None;
+    }
+    Some(BaInfo {
+        name,
+        bio,
+        fields,
+        image,
+    })
+}
+
+/// `.bluearchive-char <nama>`: info karakter Blue Archive dengan
+/// men-scrape halaman wiki (bluearchive.wiki.gg, fallback Fandom).
+/// Keduanya kadang memblokir IP datacenter; error disampaikan apa
+/// adanya.
 async fn bluearchive_char(ctx: &Ctx) -> anyhow::Result<()> {
     let name = ctx.text.trim().to_owned();
     if name.is_empty() {
@@ -2032,111 +2788,61 @@ async fn bluearchive_char(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    let list_data = get_json("https://api.dotgg.gg/bluearchive/characters").await?;
-    let list = list_data.as_array().cloned().unwrap_or_default();
-    if list.is_empty() {
-        return ctx
-            .reply("❌ *GAGAL*\n\n> Data karakter Blue Archive kosong dari server. Coba lagi nanti.")
-            .await;
-    }
-    let clean = name
-        .to_lowercase()
+    // Slug wiki: tiap kata Title Case, dipisah underscore.
+    let slug = name
         .split_whitespace()
+        .map(|w| {
+            let mut chars = w.chars();
+            match chars.next() {
+                Some(first) => {
+                    first.to_uppercase().collect::<String>()
+                        + &chars.as_str().to_lowercase()
+                }
+                None => String::new(),
+            }
+        })
         .collect::<Vec<_>>()
         .join("_");
-    let urls: Vec<&str> = list.iter().filter_map(|c| c.get("url")?.as_str()).collect();
-    let found = if urls.contains(&clean.as_str()) {
-        Some(clean.clone())
-    } else {
-        let words: Vec<&str> = clean.split('_').collect();
-        urls.iter()
-            .find(|url| words.iter().all(|w| url.to_lowercase().contains(w)))
-            .map(|u| u.to_string())
-    };
-    let Some(found) = found else {
-        let first = name.to_lowercase();
-        let first = first.split(' ').next().unwrap_or("");
-        let suggestions: Vec<&str> = urls
-            .iter()
-            .filter(|u| u.contains(first))
-            .take(5)
-            .copied()
-            .collect();
+    let mut found: Option<(BaInfo, &str)> = None;
+    let mut last_err = String::new();
+    for (base, source) in [
+        ("https://bluearchive.wiki.gg/wiki/", "bluearchive.wiki.gg"),
+        ("https://blue-archive.fandom.com/wiki/", "blue-archive.fandom.com"),
+    ] {
+        match get_html(&format!("{base}{slug}")).await {
+            Ok(html) => {
+                if let Some(info) = extract_wiki_character(&html) {
+                    found = Some((info, source));
+                    break;
+                }
+                last_err = format!("halaman {source} tidak terbaca");
+            }
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    let Some((info, source)) = found else {
         return ctx
             .reply(format!(
-                "❌ Character \"{name}\" tidak ditemukan.\n\n> Mungkin maksud: {}",
-                if suggestions.is_empty() {
-                    "tidak ada".to_owned()
-                } else {
-                    suggestions.join(", ")
-                }
+                "❌ Character \"{name}\" tidak ditemukan atau wiki sedang memblokir bot.\n> {last_err}\n> Coba nama persisnya, mis. `{}bachar shiroko`.",
+                pfx(ctx)
             ))
             .await;
     };
-    let char = get_json(&format!(
-        "https://api.dotgg.gg/bluearchive/characters/{found}"
-    ))
-    .await?;
-    let profile = char.get("profile").cloned().unwrap_or(Value::Null);
-    let mut caption = format!("🎮 *{}*\n\n", s(&char, "name").to_uppercase());
-    let bio = s(&char, "bio");
-    if !bio.is_empty() {
-        caption += &format!("> {}\n\n", truncate_chars(bio, 200));
+    let mut caption = format!("🎮 *{}*\n\n", info.name.to_uppercase());
+    if !info.bio.is_empty() {
+        caption += &format!("> {}\n\n", truncate_chars(&info.bio, 300));
     }
-    caption += "—–·「 📋 *PROFILE* 」\n";
-    for (key, label) in [
-        ("familyName", "👤 Family"),
-        ("age", "🎂 Age"),
-        ("height", "📏 Height"),
-        ("school", "🏫 School"),
-        ("club", "🎯 Club"),
-        ("hobby", "⭐ Hobby"),
-        ("CV", "🎤 CV"),
-    ] {
-        let v = field(&profile, key);
-        if !v.is_empty() {
-            caption += &format!("   ✧ {label}: *{v}*\n");
+    if !info.fields.is_empty() {
+        caption += "—–·「 📋 *PROFILE* 」\n";
+        for (label, value) in info.fields.iter().take(12) {
+            caption += &format!("   ✧ {label}: *{value}*\n");
         }
+        caption += "\n";
     }
-    caption += "\n—–·「 ⚔️ *BATTLE* 」\n";
-    for (key, label, from_profile) in [
-        ("type", "🏷️ Type", false),
-        ("role", "🎭 Role", false),
-        ("position", "📍 Position", false),
-        ("weaponType", "🔫 Weapon", true),
-        ("weaponName", "⚔️ Weapon Name", true),
-    ] {
-        let v = field(if from_profile { &profile } else { &char }, key);
-        if !v.is_empty() {
-            caption += &format!("   ✧ {label}: *{v}*\n");
-        }
-    }
-    if let Some(skills) = char
-        .get("skills")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
+    caption += &format!("_Sumber: {source}_");
+    if info.image.starts_with("https://")
+        && send_image_url(ctx, &info.image, &caption).await
     {
-        caption += "\n—–·「 ✨ *SKILLS* 」\n";
-        for skill in skills.iter().take(4) {
-            caption += &format!("   ✧ 🔹 *{}* ({})\n", s(skill, "name"), s(skill, "type"));
-        }
-    }
-    let img_raw = {
-        let img = s(&char, "img");
-        if img.is_empty() {
-            s(&char, "imgSmall")
-        } else {
-            img
-        }
-    };
-    let img_url = if img_raw.starts_with("https://") {
-        img_raw.to_owned()
-    } else if img_raw.is_empty() {
-        String::new()
-    } else {
-        format!("https://images.dotgg.gg/bluearchive/characters/{img_raw}")
-    };
-    if !img_url.is_empty() && send_image_url(ctx, &img_url, &caption).await {
         return Ok(());
     }
     ctx.reply(caption.trim_end().to_owned()).await
@@ -2248,5 +2954,113 @@ mod tests {
         assert_eq!(apply_style("Halo", map), "𝐇𝐚𝐥𝐨");
         assert_eq!(thousands(1_234_567), "1.234.567");
         assert_eq!(format_id(1234.5, 2), "1.234,5");
+    }
+
+    #[test]
+    fn embedded_local_data() {
+        assert_eq!(NIAT_SHOLAT.len(), 5);
+        assert!(NIAT_SHOLAT.iter().all(|n| !n.1.is_empty() && !n.2.is_empty() && !n.3.is_empty()));
+        assert_eq!(ASMAUL_HUSNA.len(), 99);
+        // 17 libur nasional + 8 cuti bersama 2026.
+        assert_eq!(HARI_LIBUR_2026.len(), 25);
+        assert_eq!(HARI_LIBUR_2026.iter().filter(|h| h.3).count(), 8);
+        assert!(HARI_LIBUR_2026.windows(2).all(|w| (w[0].0, w[0].1) <= (w[1].0, w[1].1)));
+    }
+
+    #[test]
+    fn civil_date_roundtrip() {
+        assert_eq!(civil_from_days(days_from_civil(2026, 12, 20)), (2026, 12, 20));
+        assert_eq!(civil_from_days(days_from_civil(1970, 1, 1)), (1970, 1, 1));
+        assert_eq!(days_from_civil(2026, 12, 25) - days_from_civil(2026, 12, 20), 5);
+    }
+
+    #[test]
+    fn equran_extractor() {
+        let html = r#"<h1 class="x">Al-Fatihah</h1><div>SURAT 001 / 114 Al-Fatihah Pembukaan · 2 ayat · Mekah</div>
+        <div id="ayat-1"><article aria-label="Al-Fatihah ayat 1"><p lang="ar" dir="rtl" class="font-arabic">بِسْمِ اللّٰهِ</p><p class="text-[15px] italic">Bismillāh(i).</p><p class="max-w-3xl text-[16px]">Dengan nama Allah.</p></article></div>
+        <div id="ayat-2"><article><p lang="ar">اَلْحَمْدُ لِلّٰهِ</p><p class="italic">Al-ḥamdu lillāh(i).</p><p class="max-w-3xl">Segala puji bagi Allah.</p></article></div>"#;
+        let ayat = extract_equran_ayat(html);
+        assert_eq!(ayat.len(), 2);
+        assert_eq!(ayat[0].latin, "Bismillāh(i).");
+        assert_eq!(ayat[1].arti, "Segala puji bagi Allah.");
+        assert!(!ayat[0].arab.is_empty());
+        assert_eq!(extract_equran_name(html), "Al-Fatihah");
+    }
+
+    #[test]
+    fn kurs_extractor() {
+        let html = r#"<table><tr><td>USD ↑</td><td>18.355,76 (+ 30,84 )</td><td>18.540,24</td><td>18.448,00 ( +31,00 )</td><td>18.425,90</td></tr>
+        <tr><td>JPY ↑</td><td>113,17</td><td>114,34</td><td>113,76</td><td>113,91</td></tr></table>"#;
+        let table = extract_kurs_table(html);
+        assert_eq!(table.len(), 2);
+        assert_eq!(table[0], ("USD".into(), 18448.0));
+        assert_eq!(parse_id_number("1.234,56"), Some(1234.56));
+    }
+
+    #[test]
+    fn bmkg_extractor() {
+        let html = r#"<div><p>Waktu Gempa: 20 Desember 2026 10:00 WIB</p><p>Magnitude: 5.2</p>
+        <p>Kedalaman: 10 km</p><p>Koordinat: 1.5 LS - 100.2 BT</p>
+        <p>Lokasi: 50 km BaratDaya KOTA-X</p><p>Potensi: Tidak berpotensi tsunami</p>
+        <img src="https://www.bmkg.go.id/shakemap_20261220.jpg"></div>"#;
+        let g = extract_bmkg_gempa(html);
+        assert_eq!(g.magnitude, "5.2");
+        assert_eq!(g.kedalaman, "10 km");
+        assert!(g.lokasi.contains("BaratDaya"));
+        assert!(g.potensi.contains("tsunami"));
+        assert!(g.shakemap.ends_with("shakemap_20261220.jpg"));
+    }
+
+    #[test]
+    fn mui_and_pin_extractors() {
+        let html = r#"<a href="https://mui.or.id/baca/bimbingan/bolehkah-puasa-sunnah">Bimbingan Bolehkah Puasa Sunnah pada Hari Jumat?</a>
+        <a href="https://mui.or.id/baca/berita/lainnya">Berita Warisan Kerap Picu Konflik Keluarga Besar</a>"#;
+        let articles = extract_mui_articles(html, "puasa");
+        assert_eq!(articles.len(), 1);
+        assert!(articles[0].1.contains("Puasa"));
+
+        let pin_html = r#"{"a":"https://i.pinimg.com/736x/6c/33/b4/abc.jpg","b":"https://i.pinimg.com/736x/6c/33/b4/abc.jpg","c":"https://i.pinimg.com/236x/aa/bb/cc/dd.jpg"}"#;
+        assert_eq!(
+            extract_pin_images(pin_html),
+            vec!["https://i.pinimg.com/736x/6c/33/b4/abc.jpg".to_owned()]
+        );
+    }
+
+    #[test]
+    fn npm_lirik_ba_extractors() {
+        let html = r#"<h1>axios</h1><p class="package-description">Promise based HTTP client</p>
+        <span title="1.22.0">Version <span>1.22.0</span></span> <span>License <span>MIT</span></span>"#;
+        let info = extract_jsdelivr_package(html).unwrap();
+        assert_eq!(info.name, "axios");
+        assert_eq!(info.version, "1.22.0");
+        assert_eq!(info.license, "MIT");
+
+        let az = "<title>Andra And The BackBone - Lirik lagu \"Sempurna\" | Lyrics at AZLyrics.com</title><!-- Usage of azlyrics.com content --><div>Kau begitu sempurna<br>\nDimataku kau begitu indah<br></div>";
+        let (artist, title, lyrics) = extract_azlyrics_song(az);
+        assert_eq!(artist, "Andra And The BackBone");
+        assert_eq!(title, "Sempurna");
+        assert!(lyrics.contains("Kau begitu sempurna"));
+
+        let lc = r#"<pre class="lyric-body" onclick="location.href='https://www.lyrics.com/lyric/1/Andra/Sempurna';">Kau begitu sempurna dimataku kau begitu indah kau membuat diriku akan selalu memujimu di setiap langkahku</pre>"#;
+        let (artist, title, _) = extract_lyricscom_snippet(lc, "sempurna andra").unwrap();
+        assert_eq!((artist.as_str(), title.as_str()), ("Andra", "Sempurna"));
+
+        let wiki = r#"<html><head><meta property="og:image" content="https://img.example/shiroko.png"></head>
+        <body><h1 id="firstHeading">Shiroko</h1><div class="mw-parser-output">
+        <table><tr><th>School</th><td>Abydos</td></tr><tr><th>Club</th><td>Countermeasures Committee</td></tr></table>
+        <p>Sunaookami Shiroko is a student at Abydos High School who serves as the field captain of the Countermeasures Committee.</p>
+        </div></body></html>"#;
+        let ba = extract_wiki_character(wiki).unwrap();
+        assert_eq!(ba.name, "Shiroko");
+        assert!(ba.bio.contains("Abydos"));
+        assert!(ba.fields.iter().any(|(l, v)| l == "School" && v == "Abydos"));
+        assert!(ba.image.ends_with("shiroko.png"));
+    }
+
+    #[test]
+    fn html_helpers() {
+        assert_eq!(url_encode("puasa sunnah&x"), "puasa+sunnah%26x");
+        assert_eq!(html_to_text("<p>Halo<br><b>Dunia</b> &amp; kawan</p>"), "Halo\nDunia & kawan");
+        assert_eq!(between("a[b]c", "[", "]"), Some("b"));
     }
 }

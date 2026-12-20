@@ -45,15 +45,6 @@
       "user_viewable": true,
       "user_editable": true,
       "rules": "nullable|string|max:20"
-    },
-    {
-      "name": "Asuma API Key",
-      "description": "API key Asuma untuk .brat & downloader TikTok (opsional).",
-      "env_variable": "ASUMA_API_KEY",
-      "default_value": "",
-      "user_viewable": true,
-      "user_editable": true,
-      "rules": "nullable|string|max:200"
     }
   ]
 }

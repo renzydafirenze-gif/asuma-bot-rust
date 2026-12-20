@@ -19,10 +19,6 @@ pub struct Config {
     pub redsw: bool,
     /// Auto-react status setelah dibaca.
     pub redswrc: bool,
-    /// Base URL API Asuma (config.fetchApi).
-    pub api_base: String,
-    /// API key untuk endpoint maker (brat). Kosong = tidak dikirim.
-    pub api_key: String,
     /// Nomor pairing bot utama (opsional; kosong = QR).
     pub pairing_number: String,
     /// Folder sesi WhatsApp (SQLite whatsapp-rust).
@@ -41,8 +37,6 @@ impl Default for Config {
             version: "1.0".into(),
             redsw: true,
             redswrc: true,
-            api_base: "https://apii.asuma.my.id".into(),
-            api_key: String::new(),
             pairing_number: String::new(),
             session_dir: "./session".into(),
             database_dir: "./database".into(),
@@ -65,12 +59,6 @@ impl Config {
         }
         if let Ok(v) = std::env::var("PAIRING_NUMBER") {
             cfg.pairing_number = v.chars().filter(|c| c.is_ascii_digit()).collect();
-        }
-        if let Ok(v) = std::env::var("ASUMA_API_KEY") {
-            cfg.api_key = v;
-        }
-        if let Ok(v) = std::env::var("ASUMA_API_BASE") {
-            cfg.api_base = v;
         }
         cfg
     }

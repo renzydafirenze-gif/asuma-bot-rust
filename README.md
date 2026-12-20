@@ -107,8 +107,9 @@ Lewat `config.toml` (salin dari `config.example.toml`) atau environment variable
 |---|---|
 | `OWNER_NUMBERS` | Nomor owner, pisahkan koma bila lebih dari satu |
 | `PAIRING_NUMBER` | Nomor bot untuk kode pairing (kosong = QR) |
-| `ASUMA_API_KEY` | API key Asuma (opsional) |
 | `MENU_IMAGE` | Path gambar header menu (default `menu.jpg`) |
+
+Bot ini **tanpa API key**: semua fitur memakai scrape halaman web (yt-dlp, wttr.in, Wikipedia, equran.id, dll), render lokal (brat, iqc), atau hitung lokal (jadwal sholat, primbon, RPG). Nggak ada REST API pihak ketiga.
 
 Sesi pairing tersimpan di `session/` (SQLite) dan data bot di `database/` — dua folder ini **jangan** di-commit. 🔒
 
