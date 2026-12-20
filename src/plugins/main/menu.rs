@@ -341,9 +341,12 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
         let text = menu_text(pushname, role, ctx.is_owner);
         return ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await;
     }
-    let body_text = format!(
-        "Halo *{pushname}*!\nSilakan pilih kategori menu di bawah ini.\n\n_Pakai WA Web? Ketik .menu text_"
-    );
+    // WA Web tidak bisa merender dashboard, jadi menu teks dikirim
+    // dulu (kebaca di semua klien), lalu dashboard tombolnya.
+    let role = if ctx.is_owner { "Owner" } else { "User" };
+    let text = menu_text(pushname, role, ctx.is_owner);
+    ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await?;
+    let body_text = format!("Halo *{pushname}*!\nSilakan pilih kategori menu di bawah ini.");
     let image = menu_image(ctx).await;
 
     match ctx
@@ -354,10 +357,9 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     {
         Ok(_) => Ok(()),
         Err(e) => {
-            eprintln!("menu interaktif gagal, fallback teks: {e}");
-            let role = if ctx.is_owner { "Owner" } else { "User" };
-            let text = menu_text(pushname, role, ctx.is_owner);
-            ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await
+            // Menu teks sudah terkirim, dashboard gagal tidak masalah.
+            eprintln!("menu interaktif gagal: {e}");
+            Ok(())
         }
     }
 }
