@@ -1,0 +1,13 @@
+# Salin ke config.toml lalu isi. JANGAN commit config.toml berisi nomor asli.
+prefa = ["!", ".", ",", "🐤", "🗿"]
+owner = ["628xxxxxxxxxx"]
+name = "Asuma Bot"
+version = "1.0"
+redsw = true
+redswrc = true
+api_base = "https://apii.asuma.my.id"
+api_key = ""
+# Nomor bot untuk pairing code (kosong = pairing QR di terminal)
+pairing_number = ""
+session_dir = "./session"
+database_dir = "./database"

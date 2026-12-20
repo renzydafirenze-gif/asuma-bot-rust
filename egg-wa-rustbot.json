@@ -1,0 +1,59 @@
+{
+  "_comment": "Egg Pterodactyl untuk AsumaMD Rust. Import lewat Admin > Nests > Import Egg. Image dibangun dari Dockerfile repo ini lalu push ke GHCR (atau ganti docker_images dengan image kamu).",
+  "meta": {
+    "version": "PTDL_v2",
+    "update_url": null
+  },
+  "exported_at": "2026-12-20T10:48:50+07:00",
+  "name": "Wa-RustBot",
+  "author": "renzydafirenze-gif",
+  "description": "Bot WhatsApp Asuma versi Rust (ringan, ±3 MB RAM). Satu binary, sesi pairing tersimpan di session/.",
+  "features": null,
+  "docker_images": {
+    "Wa-RustBot": "ghcr.io/renzydafirenze-gif/wa-rustbot:latest"
+  },
+  "file_denylist": [],
+  "startup": "asuma-bot-rust",
+  "config": {
+    "files": "{}",
+    "startup": "{\r\n    \"done\": \"Bot terhubung\"\r\n}",
+    "logs": "{}",
+    "stop": "^C"
+  },
+  "scripts": {
+    "installation": {
+      "script": "#!/bin/bash\n# Binary sudah ada di image; siapkan folder data saja.\nmkdir -p /mnt/server/session /mnt/server/database\ncp -n /app/config.example.toml /mnt/server/config.example.toml 2>/dev/null || true\necho \"Selesai. Isi OWNER_NUMBERS & PAIRING_NUMBER lalu Start.\"",
+      "container": "debian:trixie-slim",
+      "entrypoint": "bash"
+    }
+  },
+  "variables": [
+    {
+      "name": "Nomor Owner",
+      "description": "Nomor WhatsApp owner, format 62xxx. Pisahkan koma bila lebih dari satu.",
+      "env_variable": "OWNER_NUMBERS",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "required|string|max:100"
+    },
+    {
+      "name": "Nomor Pairing Bot",
+      "description": "Nomor WhatsApp bot untuk kode pairing (62xxx). Kosongkan untuk pairing QR di console.",
+      "env_variable": "PAIRING_NUMBER",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:20"
+    },
+    {
+      "name": "Asuma API Key",
+      "description": "API key Asuma untuk .brat & downloader TikTok (opsional).",
+      "env_variable": "ASUMA_API_KEY",
+      "default_value": "",
+      "user_viewable": true,
+      "user_editable": true,
+      "rules": "nullable|string|max:200"
+    }
+  ]
+}

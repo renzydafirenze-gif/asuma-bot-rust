@@ -1,0 +1,323 @@
+//! Menu dashboard interaktif: header gambar + judul, dua tombol
+//! (native-flow `single_select` "≈ MENU" berisi semua kategori perintah,
+//! dan `quick_reply` "⚡ PING" id ".ping").
+//!
+//! Gambar header dari env MENU_IMAGE (default "menu.jpg" di working dir,
+//! /app/menu.jpg di Docker); bila file tidak ada/upload gagal, menu tetap
+//! dikirim tanpa gambar. Hasil upload di-cache di memori.
+//! Mengetuk baris/tombol mengirim id (teks perintah) sebagai
+//! interactive_response_message, diekstrak jadi body oleh
+//! src/core/serialize.rs sehingga perintahnya langsung jalan.
+//! Bila kirim interaktif gagal, fallback ke menu teks biasa.
+
+use std::sync::OnceLock;
+
+use tokio::sync::Mutex;
+use whatsapp_rust::upload::{UploadOptions, UploadResponse};
+use whatsapp_rust::wacore::download::MediaType;
+use whatsapp_rust::waproto::protobuf::MessageField;
+use whatsapp_rust::waproto::whatsapp as wa;
+use wa::message::interactive_message as im;
+
+use crate::lib::handle::Ctx;
+
+/// (perintah yang dijalankan saat baris diketuk, judul baris, deskripsi)
+type Row = (&'static str, &'static str, &'static str);
+/// (judul kategori, baris-barisnya)
+type Category = (&'static str, &'static [Row]);
+
+const GENERAL: &[Row] = &[
+    (".menu", ".menu", "Menu ini (alias: .help)"),
+    (".ping", ".ping", "Cek kecepatan bot"),
+    (".info", ".info", "Info bot (alias: .botinfo)"),
+    (".status", ".status", "Status bot (alias: .botstatus)"),
+];
+
+const MEDIA: &[Row] = &[
+    (".sticker", ".sticker", "Gambar/video jadi stiker (alias: .s)"),
+    (".toimg", ".toimg", "Reply stiker jadi gambar"),
+    (".tomp4", ".tomp4", "Reply stiker animasi jadi video"),
+    (".brat", ".brat <teks>", "Stiker brat dari teks (alias: .bratt)"),
+    (".iqc", ".iqc <teks>", "Stiker quote ala chat iPhone"),
+    (".toaudio", ".toaudio", "Reply video jadi audio (alias: .tomp3)"),
+    (".readvo", ".readvo", "Reply pesan sekali lihat untuk membukanya"),
+];
+
+const DOWNLOADER: &[Row] = &[
+    (".tt", ".tt <link>", "Download video TikTok (alias: .tiktok)"),
+    (".ttmp3", ".ttmp3 <link>", "Download audio TikTok"),
+    (".play", ".play <judul>", "Cari & download lagu YouTube"),
+    (".ytmp3", ".ytmp3 <link>", "Download audio YouTube"),
+    (".ytmp4", ".ytmp4 <link>", "Download video YouTube (maks 720p)"),
+    (".igdl", ".igdl <link>", "Download foto/video Instagram"),
+];
+
+const TOOLS: &[Row] = &[
+    (".get", ".get <url>", "Ambil isi URL (alias: .fetch .curl)"),
+    (".cuaca", ".cuaca <kota>", "Info cuaca kota"),
+    (".sholat", ".sholat <kota>", "Jadwal sholat kota"),
+    (".wiki", ".wiki <topik>", "Ringkasan Wikipedia Indonesia"),
+    (".translate", ".translate <kode> <teks>", "Terjemahkan teks (alias: .tr)"),
+    (".afk", ".afk <alasan>", "Tandai diri sedang AFK"),
+    (".remind", ".remind <menit> <teks>", "Pengingat dalam sekian menit"),
+    (".family100", ".family100", "Game tebak jawaban Family 100"),
+];
+
+const GROUP: &[Row] = &[
+    (
+        ".hidetag",
+        ".hidetag <teks>",
+        "Tag semua anggota grup (alias: .tagall)",
+    ),
+    (".antilink", ".antilink on/off", "Hapus link grup dari non-admin"),
+    (".welcome", ".welcome on/off", "Sambutan anggota masuk/keluar"),
+    (".antidelete", ".antidelete on/off", "Posting ulang pesan yang dihapus"),
+    (".kick", ".kick @user", "Keluarkan anggota (admin)"),
+    (".promote", ".promote @user", "Jadikan admin (admin)"),
+    (".demote", ".demote @user", "Turunkan admin (admin)"),
+    (".add", ".add <nomor>", "Tambah anggota (admin)"),
+];
+
+const OWNER: &[Row] = &[
+    (".public", ".public", "Aktifkan mode public"),
+    (".self", ".self", "Aktifkan mode self"),
+    (".restart", ".restart", "Mulai ulang bot"),
+    (".setpref", ".setpref <prefix>", "Ganti prefix perintah"),
+    (".bc", ".bc <teks>", "Broadcast (alias: .broadcast)"),
+    (".backup", ".backup <jenis>", "Backup file, sesi, atau database"),
+];
+
+const OWNER_PLUGIN: &[Row] = &[
+    (".plugin list", ".plugin list", "Daftar plugin"),
+    (".listplugin", ".listplugin", "Daftar plugin (alias: .listp)"),
+    (".getp", ".getp <nama>", "Ambil plugin"),
+    (".delp", ".delp <nama>", "Hapus plugin"),
+    (".addp", ".addp <nama>", "Tambah plugin"),
+    (".listcase", ".listcase", "Daftar case"),
+    (".getcase", ".getcase <nama>", "Ambil case"),
+    (".addcase", ".addcase <nama>", "Tambah case"),
+    (".delcase", ".delcase <nama>", "Hapus case"),
+];
+
+const OWNER_JADIBOT: &[Row] = &[
+    (".jadibot", ".jadibot <nomor>", "Jadi bot sementara"),
+    (".stopjadibot", ".stopjadibot", "Hentikan jadibot"),
+    (".listjadibot", ".listjadibot", "Daftar jadibot aktif"),
+];
+
+fn categories(is_owner: bool) -> Vec<Category> {
+    let mut cats: Vec<Category> = vec![
+        ("🎮 GENERAL", GENERAL),
+        ("🖼️ MEDIA & STIKER", MEDIA),
+        ("⬇️ DOWNLOADER", DOWNLOADER),
+        ("🛠️ TOOLS", TOOLS),
+        ("👥 GROUP", GROUP),
+    ];
+    if is_owner {
+        cats.push(("👑 OWNER", OWNER));
+        cats.push(("🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN));
+        cats.push(("🤖 OWNER — JADIBOT", OWNER_JADIBOT));
+    }
+    cats
+}
+
+fn menu_text(pushname: &str, role: &str, is_owner: bool) -> String {
+    // Judul "『 ASUMA MD 』" sudah tampil di header pesan interaktif,
+    // jadi body tidak mengulanginya. Fallback teks menambahkannya lagi.
+    let role_icon = if is_owner { "👑" } else { "👤" };
+    let mut text = format!(
+        "🤖 *Asuma Base* • v1.0.0\n👤 {pushname}\n{role_icon} {role}"
+    );
+    for (title, rows) in categories(is_owner) {
+        text += &format!("\n\n*{title}*");
+        for (_, label, desc) in rows {
+            // Teks menu dibuat pendek: alias hanya tampil di tombol list.
+            let short = desc.split(" (alias:").next().unwrap_or(desc);
+            text += &format!("\n• {label} — {short}");
+        }
+        if title == "👑 OWNER" {
+            // Shell hanya teks (bukan baris tombol): mengetuknya akan
+            // mengirim "$ <perintah>" secara harfiah.
+            text += "\n• $ <perintah> — Shell owner";
+        }
+    }
+    text += "\n\n📢 *Channel:* whatsapp.com/channel/0029VaN28lnGU3BROmG4Tx3j\n🌐 *Script:* www.asuma.my.id/script";
+    text
+}
+
+/// button_params_json untuk native-flow `single_select`.
+fn single_select_params(title: &str, cats: Vec<Category>) -> String {
+    let sections: Vec<serde_json::Value> = cats
+        .into_iter()
+        .map(|(title, rows)| {
+            serde_json::json!({
+                "title": title,
+                "rows": rows.iter().map(|(id, label, desc)| {
+                    serde_json::json!({
+                        "id": id,
+                        "title": label,
+                        "description": desc,
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "title": title,
+        "sections": sections,
+    })
+    .to_string()
+}
+
+/// Cache hasil upload gambar header agar tidak upload ulang tiap .menu.
+static MENU_IMAGE_UPLOAD: OnceLock<Mutex<Option<UploadResponse>>> = OnceLock::new();
+
+async fn menu_image(ctx: &Ctx) -> Option<wa::message::ImageMessage> {
+    let cache = MENU_IMAGE_UPLOAD.get_or_init(|| Mutex::new(None));
+    let mut guard = cache.lock().await;
+    if guard.is_none() {
+        let path = std::env::var("MENU_IMAGE").unwrap_or_else(|_| "menu.jpg".to_string());
+        // File menu.jpg bila ada; kalau tidak, gambar bawaan ter-embed.
+        let file_bytes = tokio::fs::read(&path).await.ok();
+        match Some(file_bytes.unwrap_or_else(super::menu_image::menu_image_bytes)) {
+            Some(bytes) if !bytes.is_empty() => {
+                match ctx
+                    .m
+                    .client
+                    .upload(bytes, MediaType::Image, UploadOptions::default())
+                    .await
+                {
+                    Ok(upload) => *guard = Some(upload),
+                    Err(e) => eprintln!("upload gambar menu ({path}) gagal: {e}"),
+                }
+            }
+            _ => eprintln!("gambar menu ({path}) tidak terbaca dan bawaan kosong"),
+        }
+    }
+    guard.as_ref().map(|upload| {
+        let mut img = wa::message::ImageMessage::default();
+        img.url = Some(upload.url.clone());
+        img.direct_path = Some(upload.direct_path.clone());
+        img.media_key = Some(upload.media_key.to_vec());
+        img.file_sha256 = Some(upload.file_sha256.to_vec());
+        img.file_enc_sha256 = Some(upload.file_enc_sha256.to_vec());
+        img.file_length = Some(upload.file_length);
+        img.media_key_timestamp = Some(upload.media_key_timestamp);
+        img.mimetype = Some("image/jpeg".to_string());
+        img
+    })
+}
+
+fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMessage>) -> wa::Message {
+    let mut header = im::Header::default();
+    header.title = Some("🚀 ASUMA MULTI DEVICE".to_string());
+    header.subtitle = Some("Dashboard Center".to_string());
+    header.has_media_attachment = Some(image.is_some());
+    if let Some(img) = image {
+        header.media = Some(im::header::Media::ImageMessage(Box::new(img)));
+    }
+
+    let mut body = im::Body::default();
+    body.text = Some(body_text.to_string());
+
+    let mut footer = im::Footer::default();
+    footer.text = Some("Asuma".to_string());
+
+    // WhatsApp memotong daftar single_select yang terlalu panjang, jadi
+    // kategori owner dipisah ke tombol sendiri agar tidak hilang.
+    let mut menu_button = im::native_flow_message::NativeFlowButton::default();
+    menu_button.name = Some("single_select".to_string());
+    menu_button.button_params_json = Some(single_select_params("≈ MENU", categories(false)));
+
+    let mut owner_button = im::native_flow_message::NativeFlowButton::default();
+    owner_button.name = Some("single_select".to_string());
+    owner_button.button_params_json = Some(single_select_params(
+        "👑 OWNER",
+        vec![
+            ("👑 OWNER", OWNER),
+            ("🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN),
+            ("🤖 OWNER — JADIBOT", OWNER_JADIBOT),
+        ],
+    ));
+
+    let mut ping_button = im::native_flow_message::NativeFlowButton::default();
+    ping_button.name = Some("quick_reply".to_string());
+    ping_button.button_params_json = Some(
+        serde_json::json!({ "display_text": "⚡ PING", "id": ".ping" }).to_string(),
+    );
+
+    let mut native_flow = im::NativeFlowMessage::default();
+    native_flow.buttons = vec![menu_button, owner_button, ping_button];
+    native_flow.message_version = Some(1);
+
+    let mut interactive = wa::message::InteractiveMessage::default();
+    interactive.header = MessageField::some(header);
+    interactive.body = MessageField::some(body);
+    interactive.footer = MessageField::some(footer);
+    interactive.context_info = MessageField::some(ctx.m.ctx.build_quote_context());
+    interactive.interactive_message =
+        Some(im::InteractiveMessage::NativeFlowMessage(Box::new(native_flow)));
+
+    let mut msg = wa::Message::default();
+    msg.interactive_message = MessageField::some(interactive);
+    msg
+}
+
+pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
+    let pushname = if ctx.m.push_name.is_empty() {
+        "Kawan"
+    } else {
+        &ctx.m.push_name
+    };
+    // WA Web tidak merender tombol native-flow ("pesan ini tidak
+    // didukung"), jadi .menu text/all mengirim daftar teks biasa.
+    if matches!(ctx.text.trim().to_lowercase().as_str(), "text" | "teks" | "all") {
+        let role = if ctx.is_owner { "Owner" } else { "User" };
+        let text = menu_text(pushname, role, ctx.is_owner);
+        return ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await;
+    }
+    let body_text = format!(
+        "Halo *{pushname}*!\nSilakan pilih kategori menu di bawah ini.\n\n_Pakai WA Web? Ketik .menu text_"
+    );
+    let image = menu_image(ctx).await;
+
+    match ctx
+        .m
+        .ctx
+        .send_message(menu_message(ctx, &body_text, image))
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            eprintln!("menu interaktif gagal, fallback teks: {e}");
+            let role = if ctx.is_owner { "Owner" } else { "User" };
+            let text = menu_text(pushname, role, ctx.is_owner);
+            ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_text_rapi() {
+        let owner = menu_text("Renzy", "Owner", true);
+        // Judul tidak dobel di body (sudah ada di header interaktif).
+        assert!(!owner.contains("ASUMA MD"));
+        assert!(owner.contains("👑 Owner"));
+        // Shell nempel di kategori OWNER, bukan nyasar di akhir menu.
+        let shell = owner.find("$ <perintah>").unwrap();
+        let plugin = owner.find("PLUGIN & CASE").unwrap();
+        assert!(shell < plugin);
+        // Label yang butuh argumen menampilkannya.
+        assert!(owner.contains(".setpref <prefix>"));
+        assert!(owner.contains(".backup <jenis>"));
+
+        let user = menu_text("Tamu", "User", false);
+        assert!(user.contains("👤 User"));
+        assert!(!user.contains("👑"));
+        assert!(!user.contains("$ <perintah>"));
+    }
+}

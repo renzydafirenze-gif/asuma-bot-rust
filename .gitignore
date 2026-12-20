@@ -1,0 +1,8 @@
+/target
+/session/
+/database/
+config.toml
+*.db
+*.db-wal
+*.db-shm
+.env
