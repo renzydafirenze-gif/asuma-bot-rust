@@ -72,13 +72,6 @@ pub fn parse_command(body: &str, prefa: &[String]) -> (String, String, Vec<Strin
 
 pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let m = Msg::from_context(ctx);
-    eprintln!(
-        "[debug] chat={} sender={} from_me={} body={:?}",
-        m.chat,
-        m.sender,
-        m.from_me,
-        m.body.chars().take(40).collect::<String>()
-    );
     let chat_str = m.chat.to_string();
 
     // Status/story: redsw + redswrc (index.js).
@@ -112,9 +105,12 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let db_dir = state.config.database_dir.clone();
     let owner_file = sqlite::owner_numbers(&db_dir);
     let premium_file = sqlite::premium_numbers(&db_dir);
-    let is_owner = m.from_me
-        || state.config.is_owner_number(&m.sender_number)
-        || owner_file.iter().any(|n| n == &m.sender_number);
+    // Clone jadibot tidak pernah owner: from_me di clone adalah akun
+    // pengguna yang pairing, bukan owner bot utama.
+    let is_owner = !state.is_clone
+        && (m.from_me
+            || state.config.is_owner_number(&m.sender_number)
+            || owner_file.iter().any(|n| n == &m.sender_number));
     let is_prem = is_owner
         || premium_file.iter().any(|n| n == &m.sender_number);
 
@@ -129,7 +125,7 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         command.as_str(),
         "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete"
             | "hidetag" | "tagall"
-    );
+    ) || plugins::group::guard::contains_group_link(&m.body);
     if m.is_group && needs_meta {
         let meta_fetch = tokio::time::timeout(
             std::time::Duration::from_secs(5),

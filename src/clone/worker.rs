@@ -34,7 +34,7 @@ pub async fn run_clone(
     };
     let notify_pair = notify.clone();
     let notify_conn = notify.clone();
-    let state_msg = state.clone();
+    let state_msg = state.as_clone();
     let bot = Bot::builder()
         .with_backend(store)
         .with_pair_code(PairCodeOptions {

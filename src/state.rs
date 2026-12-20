@@ -76,6 +76,8 @@ pub struct AppState {
     pub family100: Arc<Mutex<HashMap<String, Family100Session>>>,
     /// Cache pesan antidelete: chat JID -> antrean pesan terakhir.
     pub msg_cache: Arc<Mutex<HashMap<String, VecDeque<CachedMessage>>>>,
+    /// True bila state ini milik clone jadibot: tidak pernah owner.
+    pub is_clone: bool,
 }
 
 impl AppState {
@@ -94,7 +96,16 @@ impl AppState {
             afk: Arc::new(Mutex::new(HashMap::new())),
             family100: Arc::new(Mutex::new(HashMap::new())),
             msg_cache: Arc::new(Mutex::new(HashMap::new())),
+            is_clone: false,
         }
+    }
+
+    /// Salinan state untuk clone jadibot (berbagi registry/data,
+    /// tapi tanpa hak owner).
+    pub fn as_clone(&self) -> Self {
+        let mut s = self.clone();
+        s.is_clone = true;
+        s
     }
 
     pub fn is_public(&self) -> bool {

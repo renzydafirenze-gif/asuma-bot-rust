@@ -184,9 +184,15 @@ struct Rng(u64);
 impl Rng {
     fn seeded() -> Self {
         let mut seed = 0u64;
-        if let Ok(bytes) = std::fs::read("/dev/urandom") {
-            if bytes.len() >= 8 {
-                seed = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        // Baca tepat 8 byte: /dev/urandom tidak punya EOF, fs::read
+        // akan mengalokasi tanpa batas (OOM).
+        {
+            use std::io::Read;
+            let mut buf = [0u8; 8];
+            if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+                if f.read_exact(&mut buf).is_ok() {
+                    seed = u64::from_le_bytes(buf);
+                }
             }
         }
         if seed == 0 {
@@ -1002,6 +1008,7 @@ fn tokenize(input: &str) -> Result<Vec<Token>, String> {
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -1040,15 +1047,21 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Result<f64, String> {
-        if let Some(Token::Op('-')) = self.peek() {
-            self.next();
-            return Ok(-self.unary()?);
+        self.depth += 1;
+        if self.depth > 50 {
+            return Err("ekspresi terlalu dalam".into());
         }
-        if let Some(Token::Op('+')) = self.peek() {
+        let result = if let Some(Token::Op('-')) = self.peek() {
             self.next();
-            return self.unary();
-        }
-        self.power()
+            self.unary().map(|v| -v)
+        } else if let Some(Token::Op('+')) = self.peek() {
+            self.next();
+            self.unary()
+        } else {
+            self.power()
+        };
+        self.depth -= 1;
+        result
     }
 
     fn power(&mut self) -> Result<f64, String> {
@@ -1065,7 +1078,12 @@ impl Parser {
         match self.next() {
             Some(Token::Num(n)) => Ok(n),
             Some(Token::LParen) => {
+                self.depth += 1;
+                if self.depth > 50 {
+                    return Err("ekspresi terlalu dalam".into());
+                }
                 let v = self.expr()?;
+                self.depth -= 1;
                 match self.next() {
                     Some(Token::RParen) => Ok(v),
                     _ => Err("kurung tutup ')' hilang".into()),
@@ -1078,9 +1096,13 @@ impl Parser {
 }
 
 fn eval_expr(expr: &str) -> Result<f64, String> {
+    if expr.len() > 200 {
+        return Err("ekspresi terlalu panjang (maks 200 karakter)".into());
+    }
     let mut parser = Parser {
         tokens: tokenize(expr)?,
         pos: 0,
+        depth: 0,
     };
     let value = parser.expr()?;
     if parser.pos != parser.tokens.len() {
@@ -2156,6 +2178,10 @@ mod tests {
         assert!(eval_expr("(1 + 2").is_err());
         assert!(eval_expr("1 / 0").is_err());
         assert!(eval_expr("abc").is_err());
+        // Anti stack-overflow: kurung/unary sangat dalam ditolak.
+        assert!(eval_expr(&"(".repeat(5000)).is_err());
+        assert!(eval_expr(&"-".repeat(5000)).is_err());
+        assert!(eval_expr(&"1+".repeat(500)).is_err());
         assert_eq!(format_number(150.0), "150");
         assert_eq!(format_number(3.5), "3.5");
     }

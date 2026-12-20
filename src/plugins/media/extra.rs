@@ -138,7 +138,8 @@ pub fn render_iqc(name: &str, text: &str, time: &str) -> anyhow::Result<Vec<u8>>
     let text_scale = PxScale::from(34.0);
     let time_scale = PxScale::from(22.0);
     let max_text_width = width as f32 - padding * 2.0;
-    let lines = wrap_text(&font, text_scale, text, max_text_width);
+    let mut lines = wrap_text(&font, text_scale, text, max_text_width);
+    lines.truncate(20);
     let line_height = 44f32;
     let height = (padding * 2.0 + 40.0 + lines.len() as f32 * line_height + 30.0) as u32;
 
@@ -186,6 +187,9 @@ pub async fn iqc(ctx: &Ctx) -> anyhow::Result<()> {
     } else {
         String::new()
     };
+    if text.chars().count() > 500 {
+        return ctx.reply("❌ Teks terlalu panjang (maks 500 karakter).").await;
+    }
     if text.is_empty() {
         return ctx
             .reply(format!(

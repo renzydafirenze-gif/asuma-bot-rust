@@ -14,6 +14,13 @@ fn digits(s: &str) -> String {
 
 pub async fn jadibot(ctx: &Ctx, raw_number: &str) -> anyhow::Result<()> {
     let number = digits(raw_number);
+    // Hanya boleh pairing nomor sendiri (owner bebas) agar tidak
+    // dipakai spam pairing / mengambil alih nomor orang.
+    if !ctx.is_owner && number != digits(&ctx.m.sender_number) {
+        return ctx
+            .reply("❌ Hanya bisa jadibot dengan nomor kamu sendiri.")
+            .await;
+    }
     let already = { ctx.state.clones.lock().unwrap().contains_key(&number) };
     if already {
         return ctx
@@ -79,6 +86,11 @@ fn spawn_clone(state: AppState, number: String, ctx: Option<&Ctx>, restart_count
 
 pub async fn stopjadibot(ctx: &Ctx, raw_number: &str) -> anyhow::Result<()> {
     let number = digits(raw_number);
+    if !ctx.is_owner && number != digits(&ctx.m.sender_number) {
+        return ctx
+            .reply("❌ Hanya bisa menghentikan jadibot nomor kamu sendiri.")
+            .await;
+    }
     let handle = ctx.state.clones.lock().unwrap().remove(&number);
     match handle {
         Some(h) => {
@@ -94,7 +106,17 @@ pub async fn stopjadibot(ctx: &Ctx, raw_number: &str) -> anyhow::Result<()> {
 }
 
 pub async fn listjadibot(ctx: &Ctx) -> anyhow::Result<()> {
-    let numbers: Vec<String> = { ctx.state.clones.lock().unwrap().keys().cloned().collect() };
+    let numbers: Vec<String> = {
+        let all: Vec<String> = ctx.state.clones.lock().unwrap().keys().cloned().collect();
+        if ctx.is_owner {
+            all
+        } else {
+            // Non-owner hanya melihat clone miliknya sendiri.
+            all.into_iter()
+                .filter(|n| *n == digits(&ctx.m.sender_number))
+                .collect()
+        }
+    };
     if numbers.is_empty() {
         return ctx.reply("📋 Tidak ada bot clone yang aktif.").await;
     }

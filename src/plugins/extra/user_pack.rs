@@ -29,6 +29,14 @@ pub struct User {
     pub last_daily: u64,
     #[serde(default)]
     pub registered_at: u64,
+    /// False setelah .unreg: record dipertahankan (tombstone) agar
+    /// bonus daftar/daily tidak bisa di-mint ulang dengan daftar lagi.
+    #[serde(default = "default_true")]
+    pub registered: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl User {
@@ -93,7 +101,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     let me = key(ctx);
     match cmd {
         "daftar" | "register" => {
-            if users.contains_key(&me) {
+            if users.get(&me).map(|u| u.registered).unwrap_or(false) {
                 ctx.reply("✅ Kamu sudah terdaftar! Ketik .profile untuk lihat profilmu.")
                     .await?;
                 return Ok(true);
@@ -108,6 +116,22 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                 _ => (ctx.m.push_name.clone(), 0),
             };
             let name = if name.is_empty() { "Pengguna".into() } else { name };
+            // Daftar ulang setelah unreg: aktifkan record lama, koin/
+            // exp/last_daily dipertahankan, tanpa bonus baru.
+            if let Some(u) = users.get_mut(&me) {
+                u.registered = true;
+                u.name = name.clone();
+                if age > 0 {
+                    u.age = age;
+                }
+                save(ctx, &users);
+                ctx.reply(format!(
+                    "🎉 *Akun diaktifkan lagi!*\n\n👤 Nama: {name}\n🪙 Koin: {} (bonus daftar hanya sekali)",
+                    users[&me].koin
+                ))
+                .await?;
+                return Ok(true);
+            }
             users.insert(
                 me.clone(),
                 User {
@@ -117,6 +141,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                     exp: 0,
                     last_daily: 0,
                     registered_at: now_secs(),
+                    registered: true,
                 },
             );
             save(ctx, &users);
@@ -127,16 +152,20 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
             .await?;
         }
         "unreg" => {
-            if users.remove(&me).is_some() {
-                save(ctx, &users);
-                ctx.reply("🗑️ Akunmu sudah dihapus. Ketik .daftar untuk daftar lagi.")
-                    .await?;
-            } else {
-                ctx.reply("❌ Kamu belum terdaftar.").await?;
+            match users.get_mut(&me) {
+                Some(u) if u.registered => {
+                    u.registered = false;
+                    save(ctx, &users);
+                    ctx.reply("🗑️ Akunmu dinonaktifkan. Ketik .daftar untuk mengaktifkan lagi (koin & daily tetap tercatat).")
+                        .await?;
+                }
+                _ => {
+                    ctx.reply("❌ Kamu belum terdaftar.").await?;
+                }
             }
         }
         "profile" | "profil" | "koin" | "exp" | "level" => {
-            match users.get(&me) {
+            match users.get(&me).filter(|u| u.registered) {
                 Some(u) => {
                     ctx.reply(format!(
                         "👤 *Profil*\n\nNama: {}\nUmur: {}\n🪙 Koin: {}\n✨ Exp: {}\n⭐ Level: {}",
@@ -156,7 +185,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
         }
         "daily" => {
             let now = now_secs();
-            match users.get_mut(&me) {
+            match users.get_mut(&me).filter(|u| u.registered) {
                 Some(u) => {
                     if now.saturating_sub(u.last_daily) < 86_400 && u.last_daily > 0 {
                         let sisa = 86_400 - (now - u.last_daily);
@@ -185,7 +214,8 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
             }
         }
         "leaderboard" | "lb" => {
-            let mut list: Vec<(&String, &User)> = users.iter().collect();
+            let mut list: Vec<(&String, &User)> =
+                users.iter().filter(|(_, u)| u.registered).collect();
             list.sort_by_key(|(_, u)| std::cmp::Reverse(u.exp));
             if list.is_empty() {
                 ctx.reply("🏆 Belum ada pengguna terdaftar.").await?;
@@ -220,7 +250,9 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                 .unwrap_or_default();
             if amount <= 0 || target.is_empty() {
                 ctx.reply("❌ Format: .transfer @user <jumlah koin>").await?;
-            } else if !users.contains_key(&me) || !users.contains_key(&target) {
+            } else if !users.get(&me).map(|u| u.registered).unwrap_or(false)
+                || !users.get(&target).map(|u| u.registered).unwrap_or(false)
+            {
                 ctx.reply("❌ Kamu dan penerima harus sama-sama terdaftar (.daftar).")
                     .await?;
             } else if users[&me].koin < amount {
