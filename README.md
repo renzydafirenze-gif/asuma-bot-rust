@@ -8,65 +8,64 @@
 [![RAM](https://img.shields.io/badge/RAM-%C2%B13%20MB-blueviolet?style=for-the-badge)]()
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
 
-**Asuma Multi Device** versi **Rust** 🦀 — bot WhatsApp ringan & cepat hasil porting script [Asuma](https://github.com/asuma-labs/asuma), tanpa Node.js, tanpa `node_modules`, satu binary ±34 MB.
+**Asuma Multi Device**, **Rust** edition 🦀 — a lightweight, fast WhatsApp bot ported from the original [Asuma](https://github.com/asuma-labs/asuma) script. No Node.js, no `node_modules`, just a single ±34 MB binary that idles at around **3 MB of RAM**.
 
-[Fitur](#-fitur) • [Kenapa Rust](#-kenapa-rust) • [Requirements](#-requirements) • [Cara Menjalankan](#-cara-menjalankan) • [Konfigurasi](#-konfigurasi) • [Credit](#-credit)
+[Features](#-features) • [Why Rust](#-why-rust) • [Requirements](#-requirements) • [Getting Started](#-getting-started) • [Configuration](#-configuration) • [Credits](#-credits)
 
 </div>
 
 ---
 
+## ✨ Why Rust?
 
-## ✨ Kenapa Rust?
-
-| | JavaScript (asli) | Rust (repo ini) |
+| | JavaScript (original) | Rust (this repo) |
 |---|---|---|
-| ⚡ Kecepatan | Interpreted, butuh runtime Node/Bun | Binary native, jalan langsung |
-| 🪶 RAM | Ratusan MB (runtime + `node_modules`) | **±3 MB** saat idle |
-| 📦 Ukuran | `node_modules` bisa ratusan MB | Satu binary **±34 MB**, tanpa dependency runtime |
-| 🛡️ Stabilitas | Error baru ketahuan saat runtime | Error ketahuan saat compile (type-safe) |
-| 🔁 Restart | Pairing ulang kalau sesi rusak | Sesi SQLite awet, restart tanpa pairing ulang |
+| ⚡ Speed | Interpreted, needs a Node/Bun runtime | Native binary, runs directly |
+| 🪶 RAM | Hundreds of MB (runtime + `node_modules`) | **±3 MB** at idle |
+| 📦 Size | `node_modules` can reach hundreds of MB | One **±34 MB** binary, no runtime dependencies |
+| 🛡️ Stability | Errors surface at runtime | Errors caught at compile time (type-safe) |
+| 🔁 Restarts | Re-pair if the session breaks | Durable SQLite session, restart without re-pairing |
 
-Hasilnya: bot bisa jalan di VPS/panel paling kecil sekalipun, respons perintah lebih ngebut, dan nggak ada drama `npm install` gagal. 🔥
+The result: the bot runs happily on even the smallest VPS or panel, commands respond faster, and there's no `npm install` drama. 🔥
 
 ---
 
-## 🎮 Fitur
+## 🎮 Features
 
-Menu dashboard bergambar dengan tombol interaktif **≈ MENU** + **⚡ PING**, dan perintah-perintah berikut:
+An image dashboard menu with interactive **≈ MENU**, **👑 OWNER**, and **⚡ PING** buttons. `.menu` sends the plain-text command list first (readable everywhere, including WhatsApp Web, which can't render native-flow buttons) and then the button dashboard for phones. `.menu text` sends only the text list.
 
 - 🎮 **General** — `.menu` `.ping` `.info` `.status`
-- 🖼️ **Media & Stiker** — `.sticker` `.toimg` `.tomp4` `.brat` `.iqc <teks>` (stiker quote) `.toaudio` (video→audio) `.readvo` (buka view once)
-- ⬇️ **Downloader** — `.tt` (video TikTok) `.ttmp3` (audio TikTok) `.play <judul>` `.ytmp3` `.ytmp4` (YouTube via yt-dlp) `.igdl <link>` (Instagram)
-- 🛠️ **Tools** — `.get <url>` `.cuaca <kota>` `.sholat <kota>` `.wiki <topik>` `.translate <kode> <teks>` `.afk` `.remind <menit> <teks>` `.family100`
+- 🖼️ **Media & Stickers** — `.sticker` `.toimg` `.tomp4` `.brat` (rendered locally) `.iqc <text>` (fake WhatsApp iOS dark-mode long-press chat: reaction bar, bubble, and glass context menu) `.toaudio` (video→audio) `.readvo` (open view-once)
+- ⬇️ **Downloader** — `.tt` (TikTok video) `.ttmp3` (TikTok audio) `.play <title>` `.ytmp3` `.ytmp4` (YouTube via yt-dlp) `.igdl <link>` (Instagram)
+- 🛠️ **Tools** — `.get <url>` `.cuaca <city>` (weather) `.sholat <city>` (prayer times, computed locally) `.wiki <topic>` `.translate <code> <text>` `.afk` `.remind <minutes> <text>` `.family100`
 - 👥 **Group** — `.hidetag` `.antilink on/off` `.welcome on/off` `.antidelete on/off` `.kick` `.promote` `.demote` `.add` (admin)
-- 👑 **Owner** — `.public` `.self` `.restart` `.setpref` `.bc` `.backup` `.ban @user [alasan]` `.unban @user` `.listban` (pengguna terbanned diabaikan diam-diam, data di `database/banned.json`) `$ <perintah>` (shell)
-- 🧩 **Owner: Plugin & Case** — `.plugin list` `.listplugin` `.getp` `.delp` `.addp` `.listcase` `.getcase` `.addcase` `.delcase`
-- 🤖 **Owner: Jadibot** — `.jadibot <nomor>` `.stopjadibot` `.listjadibot`
-- 🎲 **Fun & Primbon** — `.akankah` `.apakah` `.bisakah` `.kapan` (12 tanya-jawab), 43 perintah `.cek*` (`.cekbaik` `.cekganteng` `.cekjodoh` dll.), `.suit` `.tebakangka` `.mimpi` `.soulmatch`, primbon `.artinama` `.zodiak` `.tafsirmimpi` `.nomerhoki` `.ramalanjodoh` dll.
-- 🕌 **Religi & Info** — `.asmaulhusna` `.doa` `.quran <surah> <ayat>` `.niatsholat` `.gempa` (BMKG) `.berita` `.harilibur` `.kurs` `.npm` `.lirik` `.pin` `.kalkulator` `.base64` `.styleteks` `.passgen`
-- 👤 **User** — `.daftar` `.profile` `.daily` `.leaderboard` `.transfer` (koin/exp/level, data di `database/users.json`)
-- ⚔️ **RPG** — `.adventure` `.mining` `.mancing` `.berburu` `.dungeon` `.heal`, toko `.toko` `.buy` `.sell` `.inventory`, bank `.bank` `.deposit` `.withdraw` (bunga 1%/hari), `.energi` `.buyenergi` — energi/HP regen, cooldown, level-up berhadiah, data menyatu di `database/users.json`
-- 👀 Auto-read status/story (redsw) seperti script aslinya
+- 👑 **Owner** — `.public` `.self` `.restart` `.setpref` `.bc` `.backup` `.ban @user [reason]` `.unban @user` `.listban` (banned users are silently ignored; data in `database/banned.json`) `$ <command>` (shell)
+- 🧩 **Owner: Plugins & Cases** — `.plugin list` `.listplugin` `.getp` `.delp` `.addp` `.listcase` `.getcase` `.addcase` `.delcase`
+- 🤖 **Jadibot** — `.jadibot <number>` `.stopjadibot` `.listjadibot` (public; clones are isolated and never gain owner powers)
+- 🎲 **Fun & Primbon** — `.akankah` `.apakah` `.bisakah` `.kapan` (12 yes/no-style fortune commands), 43 `.cek*` commands (`.cekbaik`, `.cekganteng`, `.cekjodoh`, etc.), `.suit` `.tebakangka` `.mimpi` `.soulmatch`, primbon `.artinama` `.zodiak` `.tafsirmimpi` `.nomerhoki` `.ramalanjodoh`, and more
+- 🕌 **Religion & Info** — `.asmaulhusna` `.doa` `.quran <surah> <ayah>` `.niatsholat` `.gempa` (earthquake info) `.berita` (news) `.harilibur` (public holidays) `.kurs` (exchange rates) `.npm` `.lirik` (lyrics) `.pin` `.kalkulator` `.base64` `.styleteks` `.passgen`
+- 👤 **User** — `.daftar` (register) `.profile` `.daily` `.leaderboard` `.transfer` (coins/exp/level, stored in `database/users.json`)
+- ⚔️ **RPG** — `.adventure` `.mining` `.mancing` (fishing) `.berburu` (hunting) `.dungeon` `.heal`, shop `.toko` `.buy` `.sell` `.inventory`, bank `.bank` `.deposit` `.withdraw` (1%/day interest), `.energi` `.buyenergi` — energy/HP regeneration, cooldowns, level-up rewards, all stored in `database/users.json`
+- 👀 Auto-read status/stories (redsw), just like the original script
 
-Prefix yang didukung: `!` `.` `,` `🐤` `🗿` dan tanpa prefix.
+Supported prefixes: `!` `.` `,` `🐤` `🗿`, or no prefix at all.
 
-> Catatan: eval JavaScript owner (`>` / `=>`) tidak diporting karena tidak ada padanannya di Rust — gunakan `$` untuk shell. Carousel foto TikTok dikirim sebagai foto berurutan.
+> Note: the owner's JavaScript eval (`>` / `=>`) wasn't ported, since Rust has no equivalent — use `$` for shell access. TikTok photo carousels are sent as sequential photos.
 
 ---
 
 ## 📋 Requirements
 
-- 🦀 **Rust** (stable, edition 2021) — hanya untuk build dari source
-- 🐳 **Docker** — cara paling gampang, nggak perlu install Rust
-- 🎞️ **ffmpeg** + **zip** + **yt-dlp** + **fonts-dejavu-core** — konversi media, backup, downloader YouTube, render stiker quote (sudah termasuk di image Docker)
-- 📱 Nomor WhatsApp cadangan untuk pairing (**jangan nomor utama** — otomasi tidak resmi berisiko kena ban ⚠️)
+- 🦀 **Rust** (stable, edition 2021) — only for building from source
+- 🐳 **Docker** — the easiest route, no Rust install needed
+- 🎞️ **ffmpeg** + **zip** + **yt-dlp** + **fonts-dejavu-core** — media conversion, backups, the YouTube downloader, and sticker rendering (already included in the Docker image)
+- 📱 A spare WhatsApp number for pairing (**not your main number** — unofficial automation carries a ban risk ⚠️)
 
 ---
 
-## 🚀 Cara Menjalankan
+## 🚀 Getting Started
 
-### 🐳 Opsi 1: Docker (disarankan)
+### 🐳 Option 1: Docker (recommended)
 
 ```bash
 git clone https://github.com/renzydafirenze-gif/asuma-bot-rust.git
@@ -81,59 +80,59 @@ docker run -d --name asuma-bot --restart unless-stopped \
 docker logs -f asuma-bot
 ```
 
-Kode pairing akan muncul di log. Masukkan di WhatsApp → **Perangkat Tertaut → Tautkan dengan nomor telepon**. Atau kosongkan `PAIRING_NUMBER` untuk pairing QR.
+The pairing code appears in the logs. Enter it in WhatsApp → **Linked Devices → Link with phone number**. Or leave `PAIRING_NUMBER` empty to pair by QR code.
 
-### 🦀 Opsi 2: Build dari source
+### 🦀 Option 2: Build from source
 
 ```bash
 git clone https://github.com/renzydafirenze-gif/asuma-bot-rust.git
 cd asuma-bot-rust
-cp config.example.toml config.toml   # isi nomor owner di dalamnya
+cp config.example.toml config.toml   # fill in your owner number
 cargo build --release
 ./target/release/asuma-bot-rust --phone 628xxxxxxxxxx
 ```
 
-### ☁️ Di panel Pterodactyl
+### ☁️ On a Pterodactyl panel
 
-Beda dengan script Node.js: bot ini **satu binary**, jadi pakai egg generic/Docker custom dengan image dari `Dockerfile` repo ini, startup command `asuma-bot-rust`, dan config lewat environment variable. Nggak ada `npm install`, nggak ada `node_modules`. 🪶
+Unlike a Node.js script, this bot is **a single binary**: use the included Docker egg (below) with the image built from this repo's `Dockerfile`, startup command `asuma-bot-rust`, and configuration via environment variables. No `npm install`, no `node_modules`. 🪶
 
 ---
 
-## ⚙️ Konfigurasi
+## ⚙️ Configuration
 
-Lewat `config.toml` (salin dari `config.example.toml`) atau environment variable:
+Via `config.toml` (copy it from `config.example.toml`) or environment variables:
 
-| Env | Keterangan |
+| Env | Description |
 |---|---|
-| `OWNER_NUMBERS` | Nomor owner, pisahkan koma bila lebih dari satu |
-| `PAIRING_NUMBER` | Nomor bot untuk kode pairing (kosong = QR) |
-| `MENU_IMAGE` | Path gambar header menu (default `menu.jpg`) |
+| `OWNER_NUMBERS` | Owner number(s), comma-separated if more than one |
+| `PAIRING_NUMBER` | Bot number for the pairing code (empty = QR) |
+| `MENU_IMAGE` | Path to the menu header image (default `menu.jpg`) |
 
-Bot ini **tanpa API key**: semua fitur memakai scrape halaman web (yt-dlp, wttr.in, Wikipedia, equran.id, dll), render lokal (brat, iqc), atau hitung lokal (jadwal sholat, primbon, RPG). Nggak ada REST API pihak ketiga.
+This bot needs **no API keys**: every feature runs on web scraping (yt-dlp, wttr.in, Wikipedia, equran.id, and friends), local rendering (brat, iqc), or local computation (prayer times, primbon, RPG). No third-party REST APIs.
 
-Sesi pairing tersimpan di `session/` (SQLite) dan data bot di `database/` — dua folder ini **jangan** di-commit. 🔒
+The pairing session lives in `session/` (SQLite) and bot data in `database/` — **never commit** either folder. 🔒
 
 ---
 
 ### 🦖 Pterodactyl
 
-Import file [`egg-wa-rustbot.json`](egg-wa-rustbot.json) lewat **Admin → Nests → Import Egg**, lalu buat server dari egg **Wa-RustBot**. Image-nya dibangun dari `Dockerfile` repo ini:
+Import [`egg-wa-rustbot.json`](egg-wa-rustbot.json) via **Admin → Nests → Import Egg**, then create a server from the **Wa-RustBot** egg. The egg pulls a Docker image built from this repo's `Dockerfile`, so build and push that image first:
 
 ```bash
 docker build -t ghcr.io/renzydafirenze-gif/wa-rustbot:latest .
 docker push ghcr.io/renzydafirenze-gif/wa-rustbot:latest
 ```
 
-Isi variabel `OWNER_NUMBERS` dan `PAIRING_NUMBER` saat membuat server, lalu Start — kode pairing muncul di console. Sesi tersimpan di folder `session/` server.
+Fill in `OWNER_NUMBERS` and `PAIRING_NUMBER` when creating the server, then hit Start — the pairing code shows up in the console. The session is stored in the server's `session/` folder.
 
 ---
 
-## 🙏 Credit
+## 🙏 Credits
 
 - 👑 **Renzy** ([@renzydafirenze-gif](https://github.com/renzydafirenze-gif)) — Porting
-- 🌟 **ditss** / [asuma-labs](https://github.com/asuma-labs) — pemilik & pembuat script Asuma asli
-- 📦 [whatsapp-rust](https://crates.io/crates/whatsapp-rust) — library protokol WhatsApp untuk Rust
+- 🌟 **ditss** / [asuma-labs](https://github.com/asuma-labs) — owner and author of the original Asuma script
+- 📦 [whatsapp-rust](https://crates.io/crates/whatsapp-rust) — WhatsApp protocol library for Rust
 
-## 📄 Lisensi
+## 📄 License
 
-[MIT](LICENSE) — sama seperti script aslinya.
+[MIT](LICENSE) — same as the original script.
