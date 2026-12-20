@@ -187,26 +187,34 @@ fn categories(is_owner: bool) -> Vec<Category> {
 }
 
 fn menu_text(pushname: &str, role: &str, is_owner: bool) -> String {
-    // Judul "『 ASUMA MD 』" sudah tampil di header pesan interaktif,
-    // jadi body tidak mengulanginya. Fallback teks menambahkannya lagi.
-    let role_icon = if is_owner { "👑" } else { "👤" };
     let mut text = format!(
-        "🤖 *Asuma Base* • v1.0.0\n👤 {pushname}\n{role_icon} {role}"
+        "╭━━━『 🚀 *ASUMA MULTI DEVICE* 』━━━╮\n\
+         ┃ 👋 Halo, *{pushname}*!\n\
+         ┃ 🤖 *Bot:* Asuma Base v1.0.0 🦀\n\
+         ┃ 👑 *Owner:* @renzydafirenze\n\
+         ┃ 🎖️ *Role:* {role}\n\
+         ╰━━━━━━━━━━━━━━━━━━━━━━╯"
     );
     for (title, rows) in categories(is_owner) {
-        text += &format!("\n\n*{title}*");
+        text += &format!("\n\n╭─『 *{title}* 』");
         for (_, label, desc) in rows {
             // Teks menu dibuat pendek: alias hanya tampil di tombol list.
             let short = desc.split(" (alias:").next().unwrap_or(desc);
-            text += &format!("\n• {label} — {short}");
+            text += &format!("\n│ • `{label}` — {short}");
         }
         if title == "👑 OWNER" {
             // Shell hanya teks (bukan baris tombol): mengetuknya akan
             // mengirim "$ <perintah>" secara harfiah.
-            text += "\n• $ <perintah> — Shell owner";
+            text += "\n│ • `$ <perintah>` — Shell owner";
         }
+        text += "\n╰─";
     }
-    text += "\n\n📢 *Channel:* whatsapp.com/channel/0029VaN28lnGU3BROmG4Tx3j\n🌐 *Script:* www.asuma.my.id/script";
+    text += "\n\n╭━━━『 ✨ *INFO* 』━━━╮\n\
+             ┃ 📢 *Channel:* whatsapp.com/channel/0029VaN28lnGU3BROmG4Tx3j\n\
+             ┃ 🌐 *Script:* www.asuma.my.id/script\n\
+             ┃ 👑 *Owner:* @renzydafirenze\n\
+             ╰━━━━━━━━━━━━━━━━━━━━━━╯\n\
+             _Ketik perintahnya langsung, atau tap tombol dashboard di bawah_ 👇";
     text
 }
 
@@ -286,7 +294,7 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     body.text = Some(body_text.to_string());
 
     let mut footer = im::Footer::default();
-    footer.text = Some("Asuma".to_string());
+    footer.text = Some("Asuma • Owner @renzydafirenze".to_string());
 
     // WhatsApp memotong daftar single_select yang terlalu panjang, jadi
     // kategori owner dipisah ke tombol sendiri agar tidak hilang.
@@ -339,14 +347,16 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     if matches!(ctx.text.trim().to_lowercase().as_str(), "text" | "teks" | "all") {
         let role = if ctx.is_owner { "Owner" } else { "User" };
         let text = menu_text(pushname, role, ctx.is_owner);
-        return ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await;
+        return ctx.reply(text).await;
     }
     // WA Web tidak bisa merender dashboard, jadi menu teks dikirim
     // dulu (kebaca di semua klien), lalu dashboard tombolnya.
     let role = if ctx.is_owner { "Owner" } else { "User" };
     let text = menu_text(pushname, role, ctx.is_owner);
-    ctx.reply(format!("*🚀 ASUMA MULTI DEVICE*\n{text}")).await?;
-    let body_text = format!("Halo *{pushname}*!\nSilakan pilih kategori menu di bawah ini.");
+    ctx.reply(text).await?;
+    let body_text = format!(
+        "👋 Halo *{pushname}*!\n👑 *Owner:* @renzydafirenze\n✨ Silakan pilih kategori menu di bawah ini."
+    );
     let image = menu_image(ctx).await;
 
     match ctx
@@ -371,9 +381,16 @@ mod tests {
     #[test]
     fn menu_text_rapi() {
         let owner = menu_text("Renzy", "Owner", true);
-        // Judul tidak dobel di body (sudah ada di header interaktif).
-        assert!(!owner.contains("ASUMA MD"));
-        assert!(owner.contains("👑 Owner"));
+        assert!(owner.contains("ASUMA MULTI DEVICE"));
+        assert!(owner.contains("👋 Halo, *Renzy*!"));
+        assert!(owner.contains("👑 *Owner:* @renzydafirenze"));
+        assert!(owner.contains("🎖️ *Role:* Owner"));
+        // Semua perintah tampil, tidak ada yang hilang.
+        for (_, rows) in categories(true) {
+            for (_, label, _) in rows {
+                assert!(owner.contains(label), "perintah hilang: {label}");
+            }
+        }
         // Shell nempel di kategori OWNER, bukan nyasar di akhir menu.
         let shell = owner.find("$ <perintah>").unwrap();
         let plugin = owner.find("PLUGIN & CASE").unwrap();
@@ -383,8 +400,14 @@ mod tests {
         assert!(owner.contains(".backup <jenis>"));
 
         let user = menu_text("Tamu", "User", false);
-        assert!(user.contains("👤 User"));
-        assert!(!user.contains("👑"));
+        assert!(user.contains("🎖️ *Role:* User"));
+        assert!(user.contains("@renzydafirenze"));
+        assert!(!user.contains("👑 OWNER"));
         assert!(!user.contains("$ <perintah>"));
+        for (_, rows) in categories(false) {
+            for (_, label, _) in rows {
+                assert!(user.contains(label), "perintah hilang: {label}");
+            }
+        }
     }
 }

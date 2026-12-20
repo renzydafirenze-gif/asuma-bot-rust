@@ -127,6 +127,36 @@ Fill in `OWNER_NUMBERS` and `PAIRING_NUMBER` when creating the server, then hit 
 
 ---
 
+## 🗂️ Folder Structure
+
+```
+asuma-bot-rust/
+├── Cargo.toml              # Rust dependencies
+├── Dockerfile              # Docker build (binary + yt-dlp/ffmpeg/fonts)
+├── config.example.toml     # Example configuration
+├── egg-wa-rustbot.json     # Pterodactyl egg
+├── session/                # WhatsApp session (SQLite, created at runtime)
+├── database/               # Bot data: users, RPG, banned list (runtime)
+└── src/
+    ├── main.rs             # Entry point
+    ├── auth/               # Session storage (SQLite)
+    ├── clone/              # Jadibot clone manager & worker
+    ├── core/               # Message types, serializer, media helpers, logger
+    ├── lib/                # Message handler, setup, case manager, sticker EXIF
+    └── plugins/            # All commands, grouped by category
+        ├── main/           # .menu dashboard + menu image
+        ├── general/        # .ping .info .status
+        ├── media/          # sticker, toimg, iqc, toaudio, readvo
+        ├── sticker/        # .brat (local render)
+        ├── downloader/     # YouTube, TikTok, Instagram (yt-dlp/scrape)
+        ├── group/          # antilink, welcome, antidelete, kick/promote/add
+        ├── tools/          # .get, fun tools, info tools
+        ├── extra/          # fun/cek/primbon, religi/info, user, RPG + shop/bank
+        └── owner/          # ban, jadibot, backup, plugin/case manager, shell
+```
+
+---
+
 ## 🙏 Credits
 
 - 👑 **Renzy** ([@renzydafirenze-gif](https://github.com/renzydafirenze-gif)) — Porting
