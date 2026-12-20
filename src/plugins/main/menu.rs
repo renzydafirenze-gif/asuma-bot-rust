@@ -186,12 +186,22 @@ fn categories(is_owner: bool) -> Vec<Category> {
     cats
 }
 
-fn menu_text(pushname: &str, role: &str, is_owner: bool) -> String {
+/// Tag owner untuk ditampilkan: @<nomor owner pertama dari config>
+/// agar bisa di-mention beneran di WhatsApp; fallback username bila
+/// belum ada owner terkonfigurasi.
+fn owner_tag(owner_number: Option<&str>) -> String {
+    match owner_number {
+        Some(n) if !n.is_empty() => format!("@{n}"),
+        _ => "@renzydafirenze".to_string(),
+    }
+}
+
+fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> String {
     let mut text = format!(
         "╭━━━『 🚀 *ASUMA MULTI DEVICE* 』━━━╮\n\
          ┃ 👋 Halo, *{pushname}*!\n\
          ┃ 🤖 *Bot:* Asuma Base v1.0.0 🦀\n\
-         ┃ 👑 *Owner:* @renzydafirenze\n\
+         ┃ 👑 *Owner:* {owner_tag}\n\
          ┃ 🎖️ *Role:* {role}\n\
          ╰━━━━━━━━━━━━━━━━━━━━━━╯"
     );
@@ -210,9 +220,9 @@ fn menu_text(pushname: &str, role: &str, is_owner: bool) -> String {
         text += "\n╰─";
     }
     text += "\n\n╭━━━『 ✨ *INFO* 』━━━╮\n\
-             ┃ 📢 *Channel:* whatsapp.com/channel/0029VaN28lnGU3BROmG4Tx3j\n\
-             ┃ 🌐 *Script:* www.asuma.my.id/script\n\
-             ┃ 👑 *Owner:* @renzydafirenze\n\
+             ┃ 📢 *Channel:* whatsapp.com/channel/0029VbEOVHl4Y9lwrm6tvD2T\n\
+             ┃ 🌐 *Script:* github.com/renzydafirenze-gif/asuma-bot-rust\n\
+             ┃ 👑 *Owner:* {owner_tag}\n\
              ╰━━━━━━━━━━━━━━━━━━━━━━╯\n\
              _Ketik perintahnya langsung, atau tap tombol dashboard di bawah_ 👇";
     text
@@ -281,7 +291,7 @@ async fn menu_image(ctx: &Ctx) -> Option<wa::message::ImageMessage> {
     })
 }
 
-fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMessage>) -> wa::Message {
+fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMessage>, owner_tag: &str, mentions: Vec<String>) -> wa::Message {
     let mut header = im::Header::default();
     header.title = Some("🚀 ASUMA MULTI DEVICE".to_string());
     header.subtitle = Some("Dashboard Center".to_string());
@@ -294,7 +304,7 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     body.text = Some(body_text.to_string());
 
     let mut footer = im::Footer::default();
-    footer.text = Some("Asuma • Owner @renzydafirenze".to_string());
+    footer.text = Some(format!("Asuma • Owner {owner_tag}"));
 
     // WhatsApp memotong daftar single_select yang terlalu panjang, jadi
     // kategori owner dipisah ke tombol sendiri agar tidak hilang.
@@ -327,7 +337,9 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     interactive.header = MessageField::some(header);
     interactive.body = MessageField::some(body);
     interactive.footer = MessageField::some(footer);
-    interactive.context_info = MessageField::some(ctx.m.ctx.build_quote_context());
+    let mut context = ctx.m.ctx.build_quote_context();
+    context.mentioned_jid = mentions;
+    interactive.context_info = MessageField::some(context);
     interactive.interactive_message =
         Some(im::InteractiveMessage::NativeFlowMessage(Box::new(native_flow)));
 
@@ -336,33 +348,55 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     msg
 }
 
+/// Kirim menu teks sebagai reply yang men-tag owner (mentioned_jid),
+/// supaya @<nomor> di teks jadi mention WhatsApp beneran.
+async fn send_menu_text(ctx: &Ctx, text: String, mentions: Vec<String>) -> anyhow::Result<()> {
+    let mut context = ctx.m.ctx.build_quote_context();
+    context.mentioned_jid = mentions;
+    let mut ext = wa::message::ExtendedTextMessage::default();
+    ext.text = Some(text);
+    ext.context_info = MessageField::some(context);
+    let mut msg = wa::Message::default();
+    msg.extended_text_message = MessageField::some(ext);
+    ctx.m.ctx.send_message(msg).await?;
+    Ok(())
+}
+
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     let pushname = if ctx.m.push_name.is_empty() {
         "Kawan"
     } else {
         &ctx.m.push_name
     };
+    // Owner ditampilkan sebagai tag nomor (owner pertama di config)
+    // dan di-mention beneran lewat mentioned_jid.
+    let owner_number = ctx.state.config.owner.first().map(|s| s.as_str());
+    let tag = owner_tag(owner_number);
+    let mentions: Vec<String> = owner_number
+        .filter(|n| !n.is_empty())
+        .map(|n| vec![format!("{n}@s.whatsapp.net")])
+        .unwrap_or_default();
     // WA Web tidak merender tombol native-flow ("pesan ini tidak
     // didukung"), jadi .menu text/all mengirim daftar teks biasa.
     if matches!(ctx.text.trim().to_lowercase().as_str(), "text" | "teks" | "all") {
         let role = if ctx.is_owner { "Owner" } else { "User" };
-        let text = menu_text(pushname, role, ctx.is_owner);
-        return ctx.reply(text).await;
+        let text = menu_text(pushname, role, ctx.is_owner, &tag);
+        return send_menu_text(ctx, text, mentions).await;
     }
     // WA Web tidak bisa merender dashboard, jadi menu teks dikirim
     // dulu (kebaca di semua klien), lalu dashboard tombolnya.
     let role = if ctx.is_owner { "Owner" } else { "User" };
-    let text = menu_text(pushname, role, ctx.is_owner);
-    ctx.reply(text).await?;
+    let text = menu_text(pushname, role, ctx.is_owner, &tag);
+    send_menu_text(ctx, text, mentions.clone()).await?;
     let body_text = format!(
-        "👋 Halo *{pushname}*!\n👑 *Owner:* @renzydafirenze\n✨ Silakan pilih kategori menu di bawah ini."
+        "👋 Halo *{pushname}*!\n👑 *Owner:* {tag}\n✨ Silakan pilih kategori menu di bawah ini."
     );
     let image = menu_image(ctx).await;
 
     match ctx
         .m
         .ctx
-        .send_message(menu_message(ctx, &body_text, image))
+        .send_message(menu_message(ctx, &body_text, image, &tag, mentions))
         .await
     {
         Ok(_) => Ok(()),
@@ -380,10 +414,10 @@ mod tests {
 
     #[test]
     fn menu_text_rapi() {
-        let owner = menu_text("Renzy", "Owner", true);
+        let owner = menu_text("Renzy", "Owner", true, &owner_tag(Some("6281234567890")));
         assert!(owner.contains("ASUMA MULTI DEVICE"));
         assert!(owner.contains("👋 Halo, *Renzy*!"));
-        assert!(owner.contains("👑 *Owner:* @renzydafirenze"));
+        assert!(owner.contains("👑 *Owner:* @6281234567890"));
         assert!(owner.contains("🎖️ *Role:* Owner"));
         // Semua perintah tampil, tidak ada yang hilang.
         for (_, rows) in categories(true) {
@@ -399,7 +433,7 @@ mod tests {
         assert!(owner.contains(".setpref <prefix>"));
         assert!(owner.contains(".backup <jenis>"));
 
-        let user = menu_text("Tamu", "User", false);
+        let user = menu_text("Tamu", "User", false, &owner_tag(None));
         assert!(user.contains("🎖️ *Role:* User"));
         assert!(user.contains("@renzydafirenze"));
         assert!(!user.contains("👑 OWNER"));
