@@ -2,6 +2,7 @@
 //! fun/cek/primbon, religi/tools/info, user/RPG basics.
 
 pub mod fun_pack;
+pub mod rpg_pack;
 pub mod info_pack;
 pub mod user_pack;
 
@@ -14,5 +15,8 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     if info_pack::run(ctx).await? {
         return Ok(true);
     }
-    user_pack::run(ctx).await
+    if user_pack::run(ctx).await? {
+        return Ok(true);
+    }
+    rpg_pack::run(ctx).await
 }

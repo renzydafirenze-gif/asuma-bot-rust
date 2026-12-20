@@ -33,6 +33,31 @@ pub struct User {
     /// bonus daftar/daily tidak bisa di-mint ulang dengan daftar lagi.
     #[serde(default = "default_true")]
     pub registered: bool,
+    // --- RPG (rpg_pack.rs); semua default agar record lama termuat ---
+    #[serde(default)]
+    pub bank: i64,
+    #[serde(default)]
+    pub last_interest: u64,
+    #[serde(default = "default_health")]
+    pub health: i64,
+    #[serde(default = "default_health")]
+    pub energi: i64,
+    #[serde(default)]
+    pub last_regen: u64,
+    #[serde(default)]
+    pub inventory: HashMap<String, i64>,
+    #[serde(default)]
+    pub cooldowns: HashMap<String, u64>,
+    #[serde(default = "default_level_reward")]
+    pub rewarded_level: i64,
+}
+
+fn default_health() -> i64 {
+    100
+}
+
+fn default_level_reward() -> i64 {
+    1
 }
 
 fn default_true() -> bool {
@@ -53,7 +78,7 @@ pub fn level_from_exp(exp: i64) -> i64 {
     ((exp as f64 / 100.0).sqrt() as i64) + 1
 }
 
-fn now_secs() -> u64 {
+pub(crate) fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -64,16 +89,16 @@ fn users_path(ctx: &Ctx) -> PathBuf {
     PathBuf::from(&ctx.state.config.database_dir).join("users.json")
 }
 
-static LOCK: Mutex<()> = Mutex::const_new(());
+pub(crate) static LOCK: Mutex<()> = Mutex::const_new(());
 
-fn load(ctx: &Ctx) -> HashMap<String, User> {
+pub(crate) fn load(ctx: &Ctx) -> HashMap<String, User> {
     std::fs::read_to_string(users_path(ctx))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn save(ctx: &Ctx, users: &HashMap<String, User>) {
+pub(crate) fn save(ctx: &Ctx, users: &HashMap<String, User>) {
     let path = users_path(ctx);
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -83,7 +108,7 @@ fn save(ctx: &Ctx, users: &HashMap<String, User>) {
     }
 }
 
-fn key(ctx: &Ctx) -> String {
+pub(crate) fn key(ctx: &Ctx) -> String {
     if ctx.m.sender_number.is_empty() {
         ctx.m.sender.user.to_string()
     } else {
@@ -142,6 +167,14 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                     last_daily: 0,
                     registered_at: now_secs(),
                     registered: true,
+                    bank: 0,
+                    last_interest: 0,
+                    health: 100,
+                    energi: 100,
+                    last_regen: now_secs(),
+                    inventory: HashMap::new(),
+                    cooldowns: HashMap::new(),
+                    rewarded_level: 1,
                 },
             );
             save(ctx, &users);
@@ -168,12 +201,15 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
             match users.get(&me).filter(|u| u.registered) {
                 Some(u) => {
                     ctx.reply(format!(
-                        "👤 *Profil*\n\nNama: {}\nUmur: {}\n🪙 Koin: {}\n✨ Exp: {}\n⭐ Level: {}",
+                        "👤 *Profil*\n\nNama: {}\nUmur: {}\n🪙 Koin: {}\n🏦 Bank: {}\n✨ Exp: {}\n⭐ Level: {}\n❤️ HP: {}\n⚡ Energi: {}",
                         u.name,
                         if u.age > 0 { u.age.to_string() } else { "-".into() },
                         u.koin,
+                        u.bank,
                         u.exp,
-                        u.level()
+                        u.level(),
+                        u.health,
+                        u.energi
                     ))
                     .await?;
                 }
@@ -197,12 +233,12 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                         .await?;
                     } else {
                         u.last_daily = now;
-                        u.koin += 250;
-                        u.exp += 50;
+                        u.koin = u.koin.saturating_add(250);
+                        let naik = super::rpg_pack::grant_exp(u, 50);
                         let (koin, exp) = (u.koin, u.exp);
                         save(ctx, &users);
                         ctx.reply(format!(
-                            "🎁 *Daily diklaim!* +250 koin, +50 exp\n🪙 Koin: {koin}\n✨ Exp: {exp}"
+                            "🎁 *Daily diklaim!* +250 koin, +50 exp{naik}\n🪙 Koin: {koin}\n✨ Exp: {exp}"
                         ))
                         .await?;
                     }

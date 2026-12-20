@@ -118,6 +118,24 @@ const USER: &[Row] = &[
     (".transfer", ".transfer @user <jumlah>", "Transfer koin"),
 ];
 
+const RPG: &[Row] = &[
+    (".adventure", ".adventure", "Petualangan cari harta (alias: .adv)"),
+    (".mining", ".mining", "Menambang batu/besi/emas/berlian"),
+    (".mancing", ".mancing", "Mancing ikan"),
+    (".berburu", ".berburu", "Berburu daging & kulit"),
+    (".dungeon", ".dungeon", "Lawan monster dungeon"),
+    (".heal", ".heal", "Pulihkan HP (potion/klinik)"),
+    (".toko", ".toko", "Toko item (alias: .shop)"),
+    (".buy", ".buy <item> <jumlah>", "Beli item"),
+    (".sell", ".sell <item> <jumlah>", "Jual item/loot"),
+    (".inventory", ".inventory", "Lihat inventory (alias: .inv)"),
+    (".bank", ".bank", "Tabungan + bunga 1%/hari"),
+    (".deposit", ".deposit <jumlah>", "Setor koin ke bank"),
+    (".withdraw", ".withdraw <jumlah>", "Tarik koin dari bank"),
+    (".energi", ".energi", "Cek energi & HP"),
+    (".buyenergi", ".buyenergi <jumlah>", "Beli energi"),
+];
+
 const OWNER: &[Row] = &[
     (".public", ".public", "Aktifkan mode public"),
     (".self", ".self", "Aktifkan mode self"),
@@ -155,6 +173,7 @@ fn categories(is_owner: bool) -> Vec<Category> {
         ("🎲 FUN & PRIMBON", FUN),
         ("🕌 RELIGI & INFO", RELIGI_INFO),
         ("👤 USER", USER),
+        ("⚔️ RPG", RPG),
     ];
     if is_owner {
         cats.push(("👑 OWNER", OWNER));
