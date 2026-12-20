@@ -88,7 +88,8 @@ pub fn rss_mb() -> f64 {
         .ok()
         .and_then(|s| {
             s.lines()
-                .find(|l| l.starts_with("VmRSS:"))
+                .find(|l| l.starts_with("RssAnon:"))
+                .or_else(|| s.lines().find(|l| l.starts_with("VmRSS:")))
                 .and_then(|l| l.split_whitespace().nth(1).map(|v| v.to_string()))
         })
         .and_then(|v| v.parse::<f64>().ok())
