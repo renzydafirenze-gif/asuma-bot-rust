@@ -43,6 +43,9 @@ Menu dashboard bergambar dengan tombol interaktif **≈ MENU** + **⚡ PING**, d
 - 👑 **Owner** — `.public` `.self` `.restart` `.setpref` `.bc` `.backup` `$ <perintah>` (shell)
 - 🧩 **Owner: Plugin & Case** — `.plugin list` `.listplugin` `.getp` `.delp` `.addp` `.listcase` `.getcase` `.addcase` `.delcase`
 - 🤖 **Owner: Jadibot** — `.jadibot <nomor>` `.stopjadibot` `.listjadibot`
+- 🎲 **Fun & Primbon** — `.akankah` `.apakah` `.bisakah` `.kapan` (12 tanya-jawab), 43 perintah `.cek*` (`.cekbaik` `.cekganteng` `.cekjodoh` dll.), `.suit` `.tebakangka` `.mimpi` `.soulmatch`, primbon `.artinama` `.zodiak` `.tafsirmimpi` `.nomerhoki` `.ramalanjodoh` dll.
+- 🕌 **Religi & Info** — `.asmaulhusna` `.doa` `.quran <surah> <ayat>` `.niatsholat` `.gempa` (BMKG) `.berita` `.harilibur` `.kurs` `.npm` `.lirik` `.pin` `.kalkulator` `.base64` `.styleteks` `.passgen`
+- 👤 **User** — `.daftar` `.profile` `.daily` `.leaderboard` `.transfer` (koin/exp/level, data di `database/users.json`)
 - 👀 Auto-read status/story (redsw) seperti script aslinya
 
 Prefix yang didukung: `!` `.` `,` `🐤` `🗿` dan tanpa prefix.

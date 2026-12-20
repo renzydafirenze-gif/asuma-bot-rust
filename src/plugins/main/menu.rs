@@ -78,6 +78,46 @@ const GROUP: &[Row] = &[
     (".add", ".add <nomor>", "Tambah anggota (admin)"),
 ];
 
+
+const FUN: &[Row] = &[
+    (".akankah", ".akankah <pertanyaan>", "Tanya bot akankah terjadi (alias: .apakah .bisakah .kapan)"),
+    (".cekbaik", ".cekbaik @user", "Cek persentase sifat (43 perintah .cek*)"),
+    (".cekjodoh", ".cekjodoh @user", "Cek kecocokan jodoh"),
+    (".suit", ".suit batu", "Suit batu-gunting-kertas lawan bot"),
+    (".tebakangka", ".tebakangka <1-10>", "Tebak angka"),
+    (".mimpi", ".mimpi <nama>", "Jelajahi dunia mimpi"),
+    (".soulmatch", ".soulmatch <nama>", "Kecocokan jiwa"),
+    (".artinama", ".artinama <nama>", "Primbon arti nama"),
+    (".zodiak", ".zodiak <tgl-bln>", "Primbon zodiak & weton"),
+    (".tafsirmimpi", ".tafsirmimpi <mimpi>", "Primbon tafsir mimpi"),
+];
+
+const RELIGI_INFO: &[Row] = &[
+    (".asmaulhusna", ".asmaulhusna <nomor>", "99 Nama Allah"),
+    (".doa", ".doa <topik>", "Kumpulan doa harian"),
+    (".quran", ".quran <surah> <ayat>", "Baca ayat Al-Quran"),
+    (".niatsholat", ".niatsholat", "Niat sholat lima waktu"),
+    (".gempa", ".gempa", "Info gempa BMKG"),
+    (".berita", ".berita", "Berita terkini"),
+    (".harilibur", ".harilibur", "Hari libur nasional"),
+    (".kurs", ".kurs <mata uang>", "Kurs mata uang"),
+    (".npm", ".npm <paket>", "Cari paket npm"),
+    (".lirik", ".lirik <judul>", "Lirik lagu"),
+    (".pin", ".pin <kata kunci>", "Cari gambar Pinterest"),
+    (".kalkulator", ".kalkulator <rumus>", "Kalkulator (alias: .calc)"),
+    (".base64", ".base64 <teks>", "Encode/decode base64"),
+    (".styleteks", ".styleteks <teks>", "Gaya teks fancy"),
+    (".passgen", ".passgen <panjang>", "Buat password acak"),
+];
+
+const USER: &[Row] = &[
+    (".daftar", ".daftar <nama>.<umur>", "Daftar akun bot"),
+    (".profile", ".profile", "Profil, koin, exp, level"),
+    (".daily", ".daily", "Klaim hadiah harian"),
+    (".leaderboard", ".leaderboard", "Peringkat pengguna"),
+    (".transfer", ".transfer @user <jumlah>", "Transfer koin"),
+];
+
 const OWNER: &[Row] = &[
     (".public", ".public", "Aktifkan mode public"),
     (".self", ".self", "Aktifkan mode self"),
@@ -112,6 +152,9 @@ fn categories(is_owner: bool) -> Vec<Category> {
         ("⬇️ DOWNLOADER", DOWNLOADER),
         ("🛠️ TOOLS", TOOLS),
         ("👥 GROUP", GROUP),
+        ("🎲 FUN & PRIMBON", FUN),
+        ("🕌 RELIGI & INFO", RELIGI_INFO),
+        ("👤 USER", USER),
     ];
     if is_owner {
         cats.push(("👑 OWNER", OWNER));

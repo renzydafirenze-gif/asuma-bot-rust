@@ -1,4 +1,5 @@
 pub mod downloader;
+pub mod extra;
 pub mod general;
 pub mod group;
 pub mod main;
@@ -74,7 +75,7 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
             owner::jadibot::run(ctx).await?
         }
         "backup" => owner::backup::run(ctx).await?,
-        _ => return Ok(false),
+        _ => return extra::run(ctx).await,
     }
     Ok(true)
 }

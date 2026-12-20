@@ -72,6 +72,13 @@ pub fn parse_command(body: &str, prefa: &[String]) -> (String, String, Vec<Strin
 
 pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let m = Msg::from_context(ctx);
+    eprintln!(
+        "[debug] chat={} sender={} from_me={} body={:?}",
+        m.chat,
+        m.sender,
+        m.from_me,
+        m.body.chars().take(40).collect::<String>()
+    );
     let chat_str = m.chat.to_string();
 
     // Status/story: redsw + redswrc (index.js).
@@ -79,10 +86,8 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         handle_status(&state, &m).await;
         return;
     }
-    // Filter pesan internal Baileys.
-    if m.id.starts_with("3EB0") || (m.id.starts_with("BAE5") && m.id.len() == 16) {
-        return;
-    }
+    // Catatan: ID pesan WA Web diawali "3EB0" — jangan difilter,
+    // itu pesan pengguna asli dari WhatsApp Web.
     // Mode self: hanya fromMe yang diproses (filter index.js).
     if !state.is_public() && !m.from_me {
         return;
@@ -118,8 +123,20 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let mut participants: Vec<String> = Vec::new();
     let mut is_admin = false;
     let mut bot_admin = false;
-    if m.is_group {
-        if let Ok(meta) = m.client.groups().fetch_metadata(&m.chat).await {
+    // Metadata grup hanya diambil bila perintah butuh info admin/peserta;
+    // fetch bisa menggantung di sebagian grup dan memblokir balasan.
+    let needs_meta = matches!(
+        command.as_str(),
+        "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete"
+            | "hidetag" | "tagall"
+    );
+    if m.is_group && needs_meta {
+        let meta_fetch = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            m.client.groups().fetch_metadata(&m.chat),
+        )
+        .await;
+        if let Ok(Ok(meta)) = meta_fetch {
             group_name = meta.subject.clone().unwrap_or_default();
             for p in &meta.participants {
                 if let Some(pn) = &p.phone_number {
