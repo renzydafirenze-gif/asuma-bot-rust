@@ -75,6 +75,9 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
             owner::jadibot::run(ctx).await?
         }
         "backup" => owner::backup::run(ctx).await?,
+        "ban" | "unban" | "listban" | "banlist" => {
+            owner_only(ctx, owner::ban::run(ctx)).await?
+        }
         _ => return extra::run(ctx).await,
     }
     Ok(true)

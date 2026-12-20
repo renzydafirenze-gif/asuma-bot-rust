@@ -40,7 +40,7 @@ Menu dashboard bergambar dengan tombol interaktif **≈ MENU** + **⚡ PING**, d
 - ⬇️ **Downloader** — `.tt` (video TikTok) `.ttmp3` (audio TikTok) `.play <judul>` `.ytmp3` `.ytmp4` (YouTube via yt-dlp) `.igdl <link>` (Instagram)
 - 🛠️ **Tools** — `.get <url>` `.cuaca <kota>` `.sholat <kota>` `.wiki <topik>` `.translate <kode> <teks>` `.afk` `.remind <menit> <teks>` `.family100`
 - 👥 **Group** — `.hidetag` `.antilink on/off` `.welcome on/off` `.antidelete on/off` `.kick` `.promote` `.demote` `.add` (admin)
-- 👑 **Owner** — `.public` `.self` `.restart` `.setpref` `.bc` `.backup` `$ <perintah>` (shell)
+- 👑 **Owner** — `.public` `.self` `.restart` `.setpref` `.bc` `.backup` `.ban @user [alasan]` `.unban @user` `.listban` (pengguna terbanned diabaikan diam-diam, data di `database/banned.json`) `$ <perintah>` (shell)
 - 🧩 **Owner: Plugin & Case** — `.plugin list` `.listplugin` `.getp` `.delp` `.addp` `.listcase` `.getcase` `.addcase` `.delcase`
 - 🤖 **Owner: Jadibot** — `.jadibot <nomor>` `.stopjadibot` `.listjadibot`
 - 🎲 **Fun & Primbon** — `.akankah` `.apakah` `.bisakah` `.kapan` (12 tanya-jawab), 43 perintah `.cek*` (`.cekbaik` `.cekganteng` `.cekjodoh` dll.), `.suit` `.tebakangka` `.mimpi` `.soulmatch`, primbon `.artinama` `.zodiak` `.tafsirmimpi` `.nomerhoki` `.ramalanjodoh` dll.

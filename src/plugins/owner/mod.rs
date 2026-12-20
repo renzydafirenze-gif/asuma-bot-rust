@@ -1,5 +1,6 @@
 pub mod addplugins;
 pub mod backup;
+pub mod ban;
 pub mod case_manager;
 pub mod eval;
 pub mod jadibot;

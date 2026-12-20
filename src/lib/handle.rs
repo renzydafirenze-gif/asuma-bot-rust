@@ -114,6 +114,19 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let is_prem = is_owner
         || premium_file.iter().any(|n| n == &m.sender_number);
 
+    // Banned user: semua perintah diabaikan diam-diam, sebelum
+    // metadata grup/hook/dispatch. Owner tidak pernah kena ban
+    // (perlindungan ganda selain penolakan di .ban).
+    if !is_owner
+        && plugins::owner::ban::is_banned(
+            &db_dir,
+            &m.sender_number,
+            &m.sender.user.to_string(),
+        )
+    {
+        return;
+    }
+
     // Metadata grup: nama, peserta, admin.
     let mut group_name = String::new();
     let mut participants: Vec<String> = Vec::new();

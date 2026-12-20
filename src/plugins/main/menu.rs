@@ -143,6 +143,9 @@ const OWNER: &[Row] = &[
     (".setpref", ".setpref <prefix>", "Ganti prefix perintah"),
     (".bc", ".bc <teks>", "Broadcast (alias: .broadcast)"),
     (".backup", ".backup <jenis>", "Backup file, sesi, atau database"),
+    (".ban", ".ban @user [alasan]", "Ban pengguna (perintahnya diabaikan)"),
+    (".unban", ".unban @user", "Cabut ban pengguna"),
+    (".listban", ".listban", "Daftar pengguna terbanned (alias: .banlist)"),
 ];
 
 const OWNER_PLUGIN: &[Row] = &[
