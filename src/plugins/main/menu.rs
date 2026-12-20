@@ -1,17 +1,18 @@
-//! Menu dashboard interaktif: header gambar + judul, dua tombol
-//! (native-flow `single_select` "≈ MENU" berisi semua kategori perintah,
-//! dan `quick_reply` "⚡ PING" id ".ping").
-//!
-//! Gambar header dari env MENU_IMAGE (default "menu.jpg" di working dir,
-//! /app/menu.jpg di Docker); bila file tidak ada/upload gagal, menu tetap
-//! dikirim tanpa gambar. Hasil upload di-cache di memori.
+//! Menu biasa: (1) daftar teks lengkap tata letak rapi (sapaan,
+//! PROFILE, SYSTEM, box per kategori — kebaca di WA Web), lalu
+//! (2) dashboard tombol interaktif header gambar Saber
+//! (native-flow `single_select` "≈ MENU" + "👑 OWNER", `quick_reply`
+//! "⚡ PING"). `.menu text` teks saja tanpa dashboard.
+//! Owner ditampilkan @<nomor> sebagai teks biasa, TANPA mention/tag
+//! (tidak ada mentioned_jid, tidak ada notifikasi).
 //! Mengetuk baris/tombol mengirim id (teks perintah) sebagai
 //! interactive_response_message, diekstrak jadi body oleh
 //! src/core/serialize.rs sehingga perintahnya langsung jalan.
-//! Bila kirim interaktif gagal, fallback ke menu teks biasa.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
+use chrono::Timelike;
 use tokio::sync::Mutex;
 use whatsapp_rust::upload::{UploadOptions, UploadResponse};
 use whatsapp_rust::wacore::download::MediaType;
@@ -20,11 +21,12 @@ use whatsapp_rust::waproto::whatsapp as wa;
 use wa::message::interactive_message as im;
 
 use crate::lib::handle::Ctx;
+use crate::plugins::extra::{conv_ai, conv_fun, conv_group, conv_owner, conv_rpg, conv_tools};
 
-/// (perintah yang dijalankan saat baris diketuk, judul baris, deskripsi)
+/// (perintah, label, deskripsi)
 type Row = (&'static str, &'static str, &'static str);
-/// (judul kategori, baris-barisnya)
-type Category = (&'static str, &'static [Row]);
+/// (slug kategori, judul kategori, baris-barisnya)
+type Category = (&'static str, &'static str, &'static [Row]);
 
 const GENERAL: &[Row] = &[
     (".menu", ".menu", "Menu ini (alias: .help)"),
@@ -36,11 +38,12 @@ const GENERAL: &[Row] = &[
 const MEDIA: &[Row] = &[
     (".sticker", ".sticker", "Gambar/video jadi stiker (alias: .s)"),
     (".toimg", ".toimg", "Reply stiker jadi gambar"),
-    (".tomp4", ".tomp4", "Reply stiker animasi jadi video"),
+    (".tovid", ".tovid", "Reply stiker/gambar/GIF jadi video (alias: .tomp4)"),
     (".brat", ".brat <teks>", "Stiker brat dari teks (alias: .bratt)"),
     (".iqc", ".iqc <teks>", "Stiker quote ala chat iPhone"),
     (".toaudio", ".toaudio", "Reply video jadi audio (alias: .tomp3)"),
     (".readvo", ".readvo", "Reply pesan sekali lihat untuk membukanya"),
+    (".stikersuara", ".stikersuara <suara>", "Stiker suara meme jadi voice note (alias: .sound)"),
 ];
 
 const DOWNLOADER: &[Row] = &[
@@ -54,13 +57,24 @@ const DOWNLOADER: &[Row] = &[
 
 const TOOLS: &[Row] = &[
     (".get", ".get <url>", "Ambil isi URL (alias: .fetch .curl)"),
+    (".ssweb", ".ssweb [phone|tablet|all] <url>", "Screenshot website (alias: .screenshot)"),
+    (".scrape", ".scrape <url>", "Metadata + link teratas halaman web"),
+    (".headers", ".headers <url>", "Status & header HTTP website"),
     (".cuaca", ".cuaca <kota>", "Info cuaca kota"),
     (".sholat", ".sholat <kota>", "Jadwal sholat kota"),
     (".wiki", ".wiki <topik>", "Ringkasan Wikipedia Indonesia"),
     (".translate", ".translate <kode> <teks>", "Terjemahkan teks (alias: .tr)"),
+    (".qr", ".qr <teks>", "Buat QR code lokal (alias: .qrcode)"),
+    (".tts", ".tts [id|en] <teks>", "Teks jadi voice note (alias: .speak)"),
+    (".kbbi", ".kbbi <kata>", "Arti kata di KBBI (alias: .arti)"),
+    (".ocr", ".ocr", "Reply gambar, baca teksnya (alias: .totext)"),
+    (".cekexif", ".cekexif", "Reply media, cek metadata EXIF/GPS (alias: .exif .metadata)"),
+    (".hitungumur", ".hitungumur <tgl-lahir>", "Hitung umur, zodiak, shio, weton"),
     (".afk", ".afk <alasan>", "Tandai diri sedang AFK"),
     (".remind", ".remind <menit> <teks>", "Pengingat dalam sekian menit"),
     (".family100", ".family100", "Game tebak jawaban Family 100"),
+    (".cekresi", ".cekresi [kurir] <resi>", "Lacak paket JNE/J&T/SiCepat/AnterAja/dll (alias: .resi)"),
+    (".hp", ".hp <nama hp>", "Spesifikasi + harga HP (alias: .carihp .spekhp)"),
 ];
 
 const GROUP: &[Row] = &[
@@ -76,6 +90,8 @@ const GROUP: &[Row] = &[
     (".promote", ".promote @user", "Jadikan admin (admin)"),
     (".demote", ".demote @user", "Turunkan admin (admin)"),
     (".add", ".add <nomor>", "Tambah anggota (admin)"),
+    (".kudeta", ".kudeta", "Turunkan semua admin kecuali bot (admin/owner)"),
+    (".antikudeta", ".antikudeta on/off/log", "Penjaga admin: pelaku unadmin diturunkan, korban dinaikkan lagi (admin/owner)"),
 ];
 
 
@@ -90,6 +106,16 @@ const FUN: &[Row] = &[
     (".artinama", ".artinama <nama>", "Primbon arti nama"),
     (".zodiak", ".zodiak <tgl-bln>", "Primbon zodiak & weton"),
     (".tafsirmimpi", ".tafsirmimpi <mimpi>", "Primbon tafsir mimpi"),
+    (".quote", ".quote", "Kutipan motivasi acak (alias: .katabijak)"),
+    (".fakta", ".fakta", "Fakta unik acak"),
+    (".pantun", ".pantun", "Pantun acak"),
+    (".joke", ".joke", "Lelucon acak (alias: .lucu)"),
+    (".truth", ".truth", "Pertanyaan truth acak"),
+    (".dare", ".dare", "Tantangan dare acak"),
+    (".ship", ".ship @a @b", "Cek kecocokan dua orang"),
+    (".shio", ".shio <tahun>", "Shio & unsur tahun lahir"),
+    (".weton", ".weton <tgl>", "Hitung weton Jawa & neptu"),
+    (".werewolf", ".werewolf", "Game Werewolf grup (min 5 pemain): .wwjoin .wwstart .wwvote, aksi malam via DM"),
 ];
 
 const RELIGI_INFO: &[Row] = &[
@@ -104,6 +130,7 @@ const RELIGI_INFO: &[Row] = &[
     (".npm", ".npm <paket>", "Cari paket npm"),
     (".lirik", ".lirik <judul>", "Lirik lagu"),
     (".pin", ".pin <kata kunci>", "Cari gambar Pinterest"),
+    (".wallpaper", ".wallpaper <kata kunci>", "Cari wallpaper Wallhaven (alias: .wp)"),
     (".kalkulator", ".kalkulator <rumus>", "Kalkulator (alias: .calc)"),
     (".base64", ".base64 <teks>", "Encode/decode base64"),
     (".styleteks", ".styleteks <teks>", "Gaya teks fancy"),
@@ -160,35 +187,72 @@ const OWNER_PLUGIN: &[Row] = &[
     (".delcase", ".delcase <nama>", "Hapus case"),
 ];
 
+const OSINT: &[Row] = &[
+    (".menuosint", ".menuosint", "Menu OSINT sumber publik"),
+    (".username", ".username <nama>", "Cek username di 40+ platform"),
+    (".cekip", ".cekip <ip>", "Info IP publik (alias: .ipinfo)"),
+    (".whois", ".whois <domain>", "Data registrasi domain"),
+    (".dns", ".dns <domain>", "Record DNS domain"),
+    (".cekemail", ".cekemail <email>", "Format + MX + email sekali pakai"),
+    (".subdomain", ".subdomain <domain>", "Subdomain dari log sertifikat"),
+    (".cekssl", ".cekssl <domain>", "Sertifikat SSL + masa berlaku"),
+    (".wayback", ".wayback <url>", "Arsip web.archive.org"),
+    (".cekshort", ".cekshort <url>", "Bongkar link pendek/redirect"),
+    (".cekweb", ".cekweb <url>", "Ringkasan website"),
+    (".lookup", ".lookup <domain/ip>", "Ringkasan cepat domain/IP"),
+    (".dork", ".dork <kata>", "Generator Google dork"),
+    (".githubuser", ".githubuser <nama>", "Profil GitHub publik"),
+    (".igstalk", ".igstalk <nama>", "Profil Instagram publik"),
+    (".ttstalk", ".ttstalk <nama>", "Profil TikTok publik"),
+    (".ytstalk", ".ytstalk <@handle>", "Channel YouTube publik"),
+    (".robloxstalk", ".robloxstalk <nama>", "Profil Roblox publik"),
+    (".ffstalk", ".ffstalk <id>", "Nickname Free Fire"),
+    (".genshinstalk", ".genshinstalk <uid>", "Showcase Genshin publik"),
+];
+
 const OWNER_JADIBOT: &[Row] = &[
     (".jadibot", ".jadibot <nomor>", "Jadi bot sementara"),
     (".stopjadibot", ".stopjadibot", "Hentikan jadibot"),
     (".listjadibot", ".listjadibot", "Daftar jadibot aktif"),
 ];
 
+
 fn categories(is_owner: bool) -> Vec<Category> {
     let mut cats: Vec<Category> = vec![
-        ("🎮 GENERAL", GENERAL),
-        ("🖼️ MEDIA & STIKER", MEDIA),
-        ("⬇️ DOWNLOADER", DOWNLOADER),
-        ("🛠️ TOOLS", TOOLS),
-        ("👥 GROUP", GROUP),
-        ("🎲 FUN & PRIMBON", FUN),
-        ("🕌 RELIGI & INFO", RELIGI_INFO),
-        ("👤 USER", USER),
-        ("⚔️ RPG", RPG),
+        ("general", "🎮 GENERAL", GENERAL),
+        ("media", "🖼️ MEDIA & STIKER", MEDIA),
+        ("downloader", "⬇️ DOWNLOADER", DOWNLOADER),
+        ("tools", "🛠️ TOOLS", TOOLS),
+        ("group", "👥 GROUP", GROUP),
+        ("fun", "🎲 FUN & PRIMBON", FUN),
+        ("religi", "🕌 RELIGI & INFO", RELIGI_INFO),
+        ("user", "👤 USER", USER),
+        ("rpg", "⚔️ RPG", RPG),
+        ("osint", "🕵️ OSINT", OSINT),
     ];
     if is_owner {
-        cats.push(("👑 OWNER", OWNER));
-        cats.push(("🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN));
-        cats.push(("🤖 OWNER — JADIBOT", OWNER_JADIBOT));
+        cats.push(("owner", "👑 OWNER", OWNER));
+        cats.push(("plugin", "🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN));
+        cats.push(("jadibot", "🤖 OWNER — JADIBOT", OWNER_JADIBOT));
     }
     cats
 }
 
-/// Tag owner untuk ditampilkan: @<nomor owner pertama dari config>
-/// agar bisa di-mention beneran di WhatsApp; fallback username bila
-/// belum ada owner terkonfigurasi.
+fn total_feature(is_owner: bool) -> usize {
+    let base: usize = categories(is_owner).iter().map(|(_, _, rows)| rows.len()).sum();
+    // Batch konversi 788 plugin: baris MENU tiap modul (rpg/tools
+    // berupa teks ringkas, dihitung dari token perintahnya).
+    let conv = conv_fun::MENU.len()
+        + conv_group::MENU.len()
+        + conv_ai::MENU.len()
+        + conv_rpg::MENU.matches(" .").count()
+        + conv_tools::MENU.matches(" .").count()
+        + if is_owner { conv_owner::MENU.len() } else { 0 };
+    base + conv
+}
+
+/// Label owner: @<nomor owner pertama dari config> sebagai teks biasa
+/// (bukan mention); fallback username bila belum ada owner.
 fn owner_tag(owner_number: Option<&str>) -> String {
     match owner_number {
         Some(n) if !n.is_empty() => format!("@{n}"),
@@ -196,19 +260,69 @@ fn owner_tag(owner_number: Option<&str>) -> String {
     }
 }
 
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Dipanggil dari main() agar "Active since" akurat sejak proses mulai.
+pub fn init_uptime() {
+    let _ = START.set(Instant::now());
+}
+
+fn uptime_text() -> String {
+    let secs = START.get_or_init(Instant::now).elapsed().as_secs();
+    let (d, h, m) = (secs / 86400, (secs % 86400) / 3600, (secs % 3600) / 60);
+    if d > 0 {
+        format!("{d} hari {h} jam {m} menit")
+    } else if h > 0 {
+        format!("{h} jam {m} menit")
+    } else {
+        format!("{m} menit")
+    }
+}
+
+fn greeting(hour: u32) -> &'static str {
+    match hour {
+        4..=10 => "Pagi",
+        11..=14 => "Siang",
+        15..=18 => "Sore",
+        _ => "Malam",
+    }
+}
+
+fn now_wib() -> chrono::DateTime<chrono::FixedOffset> {
+    let offset = chrono::FixedOffset::east_opt(7 * 3600).expect("offset WIB valid");
+    chrono::Utc::now().with_timezone(&offset)
+}
+
+/// Teks menu lengkap, tata letak rapi: sapaan, PROFILE, SYSTEM,
+/// lalu semua perintah dalam box per kategori.
 fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> String {
+    let now = now_wib();
     let mut text = format!(
-        "╭━━━『 🚀 *ASUMA MULTI DEVICE* 』━━━╮\n\
-         ┃ 👋 Halo, *{pushname}*!\n\
-         ┃ 🤖 *Bot:* Asuma Base v1.0.0 🦀\n\
-         ┃ 👑 *Owner:* {owner_tag}\n\
-         ┃ 🎖️ *Role:* {role}\n\
-         ╰━━━━━━━━━━━━━━━━━━━━━━╯"
+        "Selamat {} ✦, {pushname}\n\n\
+         I AM ASUMA YOUR PERSONAL AUTOMATED ASSISTANT ON WHATSAPP, HERE TO HELP YOU WITH COMMANDS, TOOLS, AND ALL THE FEATURES AVAILABLE IN THIS BOT.\n\n\
+         ───[ PROFILE ]───\n\
+         ◇ Username : {pushname}\n\
+         ◇ Status : {role}\n\
+         ◇ Limit : ∞\n\n\
+         ───[ SYSTEM ]───\n\
+         ◇ Bot Name : ASUMA MD\n\
+         ◇ Owner : {owner_tag}\n\
+         ◇ Version : v1.0.0 Rust\n\
+         ◇ Total Feature : {}\n\
+         ◇ Time : {} WIB\n\
+         ◇ Active since : {}\n\
+         ◇ Base : whatsapp-rust\n\
+         ◇ Channel : whatsapp.com/channel/0029VbEOVHl4Y9lwrm6tvD2T\n\
+         ◇ Script : github.com/renzydafirenze-gif/asuma-bot-rust\n\n\
+         ✦ DAFTAR MENU ✦",
+        greeting(now.hour()),
+        total_feature(is_owner),
+        now.format("%H.%M"),
+        uptime_text(),
     );
-    for (title, rows) in categories(is_owner) {
+    for (_, title, rows) in categories(is_owner) {
         text += &format!("\n\n╭─『 *{title}* 』");
         for (_, label, desc) in rows {
-            // Teks menu dibuat pendek: alias hanya tampil di tombol list.
             let short = desc.split(" (alias:").next().unwrap_or(desc);
             text += &format!("\n│ • `{label}` — {short}");
         }
@@ -219,12 +333,27 @@ fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> Str
         }
         text += "\n╰─";
     }
-    text += "\n\n╭━━━『 ✨ *INFO* 』━━━╮\n\
-             ┃ 📢 *Channel:* whatsapp.com/channel/0029VbEOVHl4Y9lwrm6tvD2T\n\
-             ┃ 🌐 *Script:* github.com/renzydafirenze-gif/asuma-bot-rust\n\
-             ┃ 👑 *Owner:* {owner_tag}\n\
-             ╰━━━━━━━━━━━━━━━━━━━━━━╯\n\
-             _Ketik perintahnya langsung, atau tap tombol dashboard di bawah_ 👇";
+    // Batch konversi 788 plugin JS (tanpa API key): ditampilkan di
+    // teks menu saja; dashboard single_select tetap kategori inti
+    // agar tidak dipotong WhatsApp.
+    fn conv_section(text: &mut String, title: &str, rows: &[(&str, &str, &str)]) {
+        *text += &format!("\n\n╭─『 *{title}* 』");
+        for (_, label, desc) in rows {
+            *text += &format!("\n│ • `{label}` — {desc}");
+        }
+        *text += "\n╰─";
+    }
+    let fun_rows: Vec<(&str, &str, &str)> =
+        conv_fun::MENU.iter().map(|(c, d)| (*c, *c, *d)).collect();
+    conv_section(&mut text, "🎲 FUN & GAME (788)", &fun_rows);
+    conv_section(&mut text, "👥 GROUP (788)", conv_group::MENU);
+    conv_section(&mut text, "🤖 AI (788)", conv_ai::MENU);
+    text += &format!("\n\n{}", conv_rpg::MENU.trim());
+    text += &format!("\n\n╭─『 *🛠️ TOOLS & SEARCH (788)* 』\n{}\n╰─", conv_tools::MENU.trim());
+    if is_owner {
+        conv_section(&mut text, "👑 OWNER (788)", conv_owner::MENU);
+    }
+    text += "\n\nEnjoy the bot's features";
     text
 }
 
@@ -232,7 +361,7 @@ fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> Str
 fn single_select_params(title: &str, cats: Vec<Category>) -> String {
     let sections: Vec<serde_json::Value> = cats
         .into_iter()
-        .map(|(title, rows)| {
+        .map(|(_, title, rows)| {
             serde_json::json!({
                 "title": title,
                 "rows": rows.iter().map(|(id, label, desc)| {
@@ -260,21 +389,20 @@ async fn menu_image(ctx: &Ctx) -> Option<wa::message::ImageMessage> {
     let mut guard = cache.lock().await;
     if guard.is_none() {
         let path = std::env::var("MENU_IMAGE").unwrap_or_else(|_| "menu.jpg".to_string());
-        // File menu.jpg bila ada; kalau tidak, gambar bawaan ter-embed.
         let file_bytes = tokio::fs::read(&path).await.ok();
-        match Some(file_bytes.unwrap_or_else(super::menu_image::menu_image_bytes)) {
-            Some(bytes) if !bytes.is_empty() => {
-                match ctx
-                    .m
-                    .client
-                    .upload(bytes, MediaType::Image, UploadOptions::default())
-                    .await
-                {
-                    Ok(upload) => *guard = Some(upload),
-                    Err(e) => eprintln!("upload gambar menu ({path}) gagal: {e}"),
-                }
+        let bytes = file_bytes.unwrap_or_else(super::menu_image::menu_image_bytes);
+        if bytes.is_empty() {
+            eprintln!("gambar menu ({path}) tidak terbaca dan bawaan kosong");
+        } else {
+            match ctx
+                .m
+                .client
+                .upload(bytes, MediaType::Image, UploadOptions::default())
+                .await
+            {
+                Ok(upload) => *guard = Some(upload),
+                Err(e) => eprintln!("upload gambar menu ({path}) gagal: {e}"),
             }
-            _ => eprintln!("gambar menu ({path}) tidak terbaca dan bawaan kosong"),
         }
     }
     guard.as_ref().map(|upload| {
@@ -291,7 +419,46 @@ async fn menu_image(ctx: &Ctx) -> Option<wa::message::ImageMessage> {
     })
 }
 
-fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMessage>, owner_tag: &str, mentions: Vec<String>) -> wa::Message {
+/// Kirim teks menu sebagai reply quote, tanpa mention/tag siapa pun.
+async fn send_menu_text(ctx: &Ctx, text: String) -> anyhow::Result<()> {
+    let context = ctx.m.ctx.build_quote_context();
+    let mut ext = wa::message::ExtendedTextMessage::default();
+    ext.text = Some(text);
+    ext.context_info = MessageField::some(context);
+    let mut msg = wa::Message::default();
+    msg.extended_text_message = MessageField::some(ext);
+    ctx.m.ctx.send_message(msg).await?;
+    Ok(())
+}
+
+struct MenuCtx<'a> {
+    pushname: &'a str,
+    role: &'a str,
+    tag: String,
+}
+
+fn menu_ctx(ctx: &Ctx) -> MenuCtx<'_> {
+    let pushname = if ctx.m.push_name.is_empty() {
+        "Kawan"
+    } else {
+        &ctx.m.push_name
+    };
+    let owner_number = ctx.state.config.owner.first().map(|s| s.as_str());
+    MenuCtx {
+        pushname,
+        role: if ctx.is_owner { "Owner" } else { "User" },
+        tag: owner_tag(owner_number),
+    }
+}
+
+/// Dashboard tombol interaktif: header gambar Saber + judul,
+/// tombol ≈ MENU / 👑 OWNER (single_select) + ⚡ PING (quick_reply).
+fn menu_message(
+    ctx: &Ctx,
+    pushname: &str,
+    owner_tag: &str,
+    image: Option<wa::message::ImageMessage>,
+) -> wa::Message {
     let mut header = im::Header::default();
     header.title = Some("🚀 ASUMA MULTI DEVICE".to_string());
     header.subtitle = Some("Dashboard Center".to_string());
@@ -301,10 +468,12 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     }
 
     let mut body = im::Body::default();
-    body.text = Some(body_text.to_string());
+    body.text = Some(format!(
+        "Halo *{pushname}*!\n👑 *Owner:* {owner_tag}\n✨ Silakan pilih kategori menu di bawah ini."
+    ));
 
     let mut footer = im::Footer::default();
-    footer.text = Some(format!("Asuma • Owner {owner_tag}"));
+    footer.text = Some("Asuma".to_string());
 
     // WhatsApp memotong daftar single_select yang terlalu panjang, jadi
     // kategori owner dipisah ke tombol sendiri agar tidak hilang.
@@ -317,9 +486,9 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     owner_button.button_params_json = Some(single_select_params(
         "👑 OWNER",
         vec![
-            ("👑 OWNER", OWNER),
-            ("🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN),
-            ("🤖 OWNER — JADIBOT", OWNER_JADIBOT),
+            ("owner", "👑 OWNER", OWNER),
+            ("plugin", "🧩 OWNER — PLUGIN & CASE", OWNER_PLUGIN),
+            ("jadibot", "🤖 OWNER — JADIBOT", OWNER_JADIBOT),
         ],
     ));
 
@@ -337,9 +506,7 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     interactive.header = MessageField::some(header);
     interactive.body = MessageField::some(body);
     interactive.footer = MessageField::some(footer);
-    let mut context = ctx.m.ctx.build_quote_context();
-    context.mentioned_jid = mentions;
-    interactive.context_info = MessageField::some(context);
+    interactive.context_info = MessageField::some(ctx.m.ctx.build_quote_context());
     interactive.interactive_message =
         Some(im::InteractiveMessage::NativeFlowMessage(Box::new(native_flow)));
 
@@ -348,55 +515,21 @@ fn menu_message(ctx: &Ctx, body_text: &str, image: Option<wa::message::ImageMess
     msg
 }
 
-/// Kirim menu teks sebagai reply yang men-tag owner (mentioned_jid),
-/// supaya @<nomor> di teks jadi mention WhatsApp beneran.
-async fn send_menu_text(ctx: &Ctx, text: String, mentions: Vec<String>) -> anyhow::Result<()> {
-    let mut context = ctx.m.ctx.build_quote_context();
-    context.mentioned_jid = mentions;
-    let mut ext = wa::message::ExtendedTextMessage::default();
-    ext.text = Some(text);
-    ext.context_info = MessageField::some(context);
-    let mut msg = wa::Message::default();
-    msg.extended_text_message = MessageField::some(ext);
-    ctx.m.ctx.send_message(msg).await?;
-    Ok(())
-}
-
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
-    let pushname = if ctx.m.push_name.is_empty() {
-        "Kawan"
-    } else {
-        &ctx.m.push_name
-    };
-    // Owner ditampilkan sebagai tag nomor (owner pertama di config)
-    // dan di-mention beneran lewat mentioned_jid.
-    let owner_number = ctx.state.config.owner.first().map(|s| s.as_str());
-    let tag = owner_tag(owner_number);
-    let mentions: Vec<String> = owner_number
-        .filter(|n| !n.is_empty())
-        .map(|n| vec![format!("{n}@s.whatsapp.net")])
-        .unwrap_or_default();
-    // WA Web tidak merender tombol native-flow ("pesan ini tidak
-    // didukung"), jadi .menu text/all mengirim daftar teks biasa.
+    let mc = menu_ctx(ctx);
+    let text = menu_text(mc.pushname, mc.role, ctx.is_owner, &mc.tag);
+    // .menu text/teks: daftar teks saja (WA Web tidak bisa dashboard).
     if matches!(ctx.text.trim().to_lowercase().as_str(), "text" | "teks" | "all") {
-        let role = if ctx.is_owner { "Owner" } else { "User" };
-        let text = menu_text(pushname, role, ctx.is_owner, &tag);
-        return send_menu_text(ctx, text, mentions).await;
+        return send_menu_text(ctx, text).await;
     }
-    // WA Web tidak bisa merender dashboard, jadi menu teks dikirim
-    // dulu (kebaca di semua klien), lalu dashboard tombolnya.
-    let role = if ctx.is_owner { "Owner" } else { "User" };
-    let text = menu_text(pushname, role, ctx.is_owner, &tag);
-    send_menu_text(ctx, text, mentions.clone()).await?;
-    let body_text = format!(
-        "👋 Halo *{pushname}*!\n👑 *Owner:* {tag}\n✨ Silakan pilih kategori menu di bawah ini."
-    );
+    // Menu biasa: teks daftar dulu (kebaca di semua klien),
+    // lalu dashboard tombolnya.
+    send_menu_text(ctx, text).await?;
     let image = menu_image(ctx).await;
-
     match ctx
         .m
         .ctx
-        .send_message(menu_message(ctx, &body_text, image, &tag, mentions))
+        .send_message(menu_message(ctx, mc.pushname, &mc.tag, image))
         .await
     {
         Ok(_) => Ok(()),
@@ -414,34 +547,76 @@ mod tests {
 
     #[test]
     fn menu_text_rapi() {
-        let owner = menu_text("Renzy", "Owner", true, &owner_tag(Some("6281234567890")));
-        assert!(owner.contains("ASUMA MULTI DEVICE"));
-        assert!(owner.contains("👋 Halo, *Renzy*!"));
-        assert!(owner.contains("👑 *Owner:* @6281234567890"));
-        assert!(owner.contains("🎖️ *Role:* Owner"));
-        // Semua perintah tampil, tidak ada yang hilang.
-        for (_, rows) in categories(true) {
+        let tag = owner_tag(Some("6281234567890"));
+        let text = menu_text("Renzy", "Owner", true, &tag);
+        assert!(text.starts_with("Selamat "));
+        assert!(text.contains("✦, Renzy"));
+        assert!(text.contains("───[ PROFILE ]───"));
+        assert!(text.contains("◇ Username : Renzy"));
+        assert!(text.contains("◇ Status : Owner"));
+        assert!(text.contains("◇ Limit : ∞"));
+        assert!(text.contains("───[ SYSTEM ]───"));
+        assert!(text.contains("◇ Bot Name : ASUMA MD"));
+        assert!(text.contains("◇ Owner : @6281234567890"));
+        assert!(text.contains("◇ Version : v1.0.0 Rust"));
+        assert!(text.contains(&format!("◇ Total Feature : {}", total_feature(true))));
+        assert!(text.contains(" WIB"));
+        assert!(text.contains("◇ Active since : "));
+        assert!(text.contains("◇ Base : whatsapp-rust"));
+        assert!(text.contains("whatsapp.com/channel/0029VbEOVHl4Y9lwrm6tvD2T"));
+        assert!(text.contains("github.com/renzydafirenze-gif/asuma-bot-rust"));
+        assert!(text.contains("✦ DAFTAR MENU ✦"));
+        // Semua perintah tampil, termasuk .ssweb/.scrape hasil porting scrape.
+        for (_, _, rows) in categories(true) {
             for (_, label, _) in rows {
-                assert!(owner.contains(label), "perintah hilang: {label}");
+                assert!(text.contains(label), "perintah hilang: {label}");
             }
         }
+        assert!(text.contains(".ssweb [phone|tablet|all] <url>"));
+        assert!(text.contains(".scrape <url>"));
+        // Tidak ada menucat/allmenu.
+        assert!(!text.contains(".menucat"));
+        assert!(!text.contains(".allmenu"));
         // Shell nempel di kategori OWNER, bukan nyasar di akhir menu.
-        let shell = owner.find("$ <perintah>").unwrap();
-        let plugin = owner.find("PLUGIN & CASE").unwrap();
+        let shell = text.find("$ <perintah>").unwrap();
+        let plugin = text.find("PLUGIN & CASE").unwrap();
         assert!(shell < plugin);
-        // Label yang butuh argumen menampilkannya.
-        assert!(owner.contains(".setpref <prefix>"));
-        assert!(owner.contains(".backup <jenis>"));
+        assert!(text.ends_with("Enjoy the bot's features"));
 
         let user = menu_text("Tamu", "User", false, &owner_tag(None));
-        assert!(user.contains("🎖️ *Role:* User"));
+        assert!(user.contains("◇ Status : User"));
         assert!(user.contains("@renzydafirenze"));
+        // Kategori owner tidak bocor ke user.
         assert!(!user.contains("👑 OWNER"));
         assert!(!user.contains("$ <perintah>"));
-        for (_, rows) in categories(false) {
-            for (_, label, _) in rows {
-                assert!(user.contains(label), "perintah hilang: {label}");
-            }
-        }
+        assert!(!user.contains(".ban @user"));
+    }
+
+    #[test]
+    fn dashboard_tombol() {
+        let params = single_select_params("≈ MENU", categories(false));
+        let v: serde_json::Value = serde_json::from_str(&params).unwrap();
+        assert_eq!(v["title"], "≈ MENU");
+        let sections = v["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), categories(false).len());
+        // Baris pertama id-nya perintah yang bisa dijalankan.
+        assert_eq!(sections[0]["rows"][0]["id"], ".menu");
+        let all_ids: Vec<&str> = sections
+            .iter()
+            .flat_map(|s| s["rows"].as_array().unwrap())
+            .map(|r| r["id"].as_str().unwrap())
+            .collect();
+        assert!(all_ids.contains(&".ssweb"));
+        assert!(all_ids.contains(&".scrape"));
+        assert!(!all_ids.contains(&".ban"));
+    }
+
+    #[test]
+    fn greeting_jam() {
+        assert_eq!(greeting(5), "Pagi");
+        assert_eq!(greeting(12), "Siang");
+        assert_eq!(greeting(16), "Sore");
+        assert_eq!(greeting(20), "Malam");
+        assert_eq!(greeting(0), "Malam");
     }
 }

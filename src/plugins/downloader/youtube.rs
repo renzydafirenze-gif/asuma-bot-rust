@@ -1,5 +1,7 @@
 //! .play/.ytmp3/.ytmp4 via yt-dlp subprocess (tanpa API key).
-//! Batas ukuran 64 MB, timeout, file temp selalu dibersihkan.
+//! Bila yt-dlp gagal dan target berupa URL, cadangan Savetube
+//! (port @asuma-labs/scrape, MIT). Batas ukuran 64 MB, timeout,
+//! file temp selalu dibersihkan.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -8,6 +10,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::lib::handle::Ctx;
+use crate::lib::scrape;
 use crate::lib::setup;
 
 const MAX_MB: u64 = 64;
@@ -49,6 +52,11 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
     cmd.args([
         "--no-playlist",
         "--no-warnings",
+        // Fragment paralel + chunk besar melawan throttle YouTube.
+        "--concurrent-fragments", "8",
+        "--buffer-size", "64K",
+        "--http-chunk-size", "10M",
+        "--socket-timeout", "20",
         "--restrict-filenames",
         &format!("--max-filesize={MAX_MB}M"),
         "-o",
@@ -56,7 +64,9 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
     .arg(&out_template);
     match mode {
         YtMode::Audio => {
-            cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "128K"]);
+            // Tanpa -x mp3: send_audio mengonversi ke Opus (passthrough
+            // bila sudah Ogg/Opus), jadi tidak ada encode dobel.
+            cmd.args(["-f", "ba[acodec^=opus]/ba/b"]);
         }
         YtMode::Video => {
             cmd.args([
@@ -77,8 +87,7 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
         .map_err(|e| anyhow::anyhow!("yt-dlp tidak tersedia di server: {e}"))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("gagal");
-        anyhow::bail!("yt-dlp gagal: {}", last.trim());
+        anyhow::bail!("{}", friendly_ytdlp_error(&err));
     }
     // Cari file hasil unduhan di folder temp.
     let mut entries = tokio::fs::read_dir(dir).await?;
@@ -93,6 +102,32 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
         }
     }
     anyhow::bail!("yt-dlp tidak menghasilkan file (mungkin melebihi batas {MAX_MB} MB)")
+}
+
+/// Terjemahkan error yt-dlp jadi pesan yang jelas buat pengguna.
+pub fn friendly_ytdlp_error(stderr: &str) -> String {
+    let lower = stderr.to_lowercase();
+    if lower.contains("page needs to be reloaded") || lower.contains("sign in to confirm") {
+        return "YouTube menolak permintaan bot (yt-dlp perlu diperbarui / kena cek bot). Coba lagi nanti.".to_string();
+    }
+    if lower.contains("video unavailable") || lower.contains("private video") {
+        return "Video tidak tersedia / privat.".to_string();
+    }
+    if lower.contains("age") && lower.contains("confirm") {
+        return "Video dibatasi umur, tidak bisa diunduh bot.".to_string();
+    }
+    if lower.contains("max-filesize") || lower.contains("larger than") {
+        return format!("File melebihi batas {MAX_MB} MB.");
+    }
+    let last = stderr
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("gagal")
+        .trim()
+        .trim_start_matches("ERROR:")
+        .trim();
+    format!("Gagal mengunduh: {last}")
 }
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
@@ -115,30 +150,65 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     let outcome = match result {
         Ok(path) => {
             let bytes = tokio::fs::read(&path).await.unwrap_or_default();
-            if bytes.is_empty() {
-                ctx.reply("❌ File hasil unduhan kosong.").await
-            } else if mode == YtMode::Audio {
-                setup::send_audio(ctx.client(), ctx.chat(), bytes, false).await
+            send_media(ctx, mode, bytes, None).await
+        }
+        Err(e) => {
+            // Cadangan Savetube hanya untuk target URL (.play judul
+            // hasil pencarian tidak punya URL untuk diberikan).
+            if target.starts_with("http") {
+                eprintln!("yt-dlp gagal ({e}), fallback Savetube");
+                match savetube_download(&target, mode).await {
+                    Ok((title, bytes)) => send_media(ctx, mode, bytes, title).await,
+                    Err(se) => ctx.reply(format!("❌ {e}\n(Savetube: {se})")).await,
+                }
             } else {
-                setup::send_video(
-                    ctx.client(),
-                    ctx.chat(),
-                    bytes,
-                    Some("🎬 *YouTube Video*"),
-                    false,
-                )
-                .await
+                ctx.reply(format!("❌ {e}")).await
             }
         }
-        Err(e) => ctx.reply(format!("❌ {e}")).await,
     };
     let _ = tokio::fs::remove_dir_all(&dir).await;
     outcome
 }
 
+async fn send_media(
+    ctx: &Ctx,
+    mode: YtMode,
+    bytes: Vec<u8>,
+    title: Option<String>,
+) -> anyhow::Result<()> {
+    if bytes.is_empty() {
+        return ctx.reply("❌ File hasil unduhan kosong.").await;
+    }
+    if mode == YtMode::Audio {
+        setup::send_audio(ctx.client(), ctx.chat(), bytes, false).await
+    } else {
+        let caption = title
+            .map(|t| format!("🎬 *{t}*"))
+            .unwrap_or_else(|| "🎬 *YouTube Video*".to_string());
+        setup::send_video(ctx.client(), ctx.chat(), bytes, Some(&caption), false).await
+    }
+}
+
+async fn savetube_download(
+    url: &str,
+    mode: YtMode,
+) -> anyhow::Result<(Option<String>, Vec<u8>)> {
+    let (title, dl_url) = scrape::fetch_savetube(url, mode == YtMode::Video).await?;
+    let bytes = scrape::download_bytes(&dl_url, (MAX_MB * 1024 * 1024) as usize).await?;
+    Ok((title, bytes))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::yt_target;
+    use super::{friendly_ytdlp_error, yt_target};
+
+    #[test]
+    fn error_ytdlp_jelas() {
+        assert!(friendly_ytdlp_error("ERROR: The page needs to be reloaded.")
+            .contains("yt-dlp perlu diperbarui"));
+        assert!(friendly_ytdlp_error("ERROR: Video unavailable").contains("tidak tersedia"));
+        assert!(friendly_ytdlp_error("ERROR: sesuatu").contains("sesuatu"));
+    }
 
     #[test]
     fn target_play_judul_jadi_pencarian() {

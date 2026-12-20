@@ -8,6 +8,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use whatsapp_rust::prelude::*;
+use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::lib::handle::Ctx;
 use crate::lib::setup;
@@ -749,6 +750,22 @@ pub async fn toaudio(ctx: &Ctx) -> anyhow::Result<()> {
 
 // ---------------------------------------------------------------- readvo
 
+/// Pilih sumber media .rvo: pesan asli dari cache bot bila ada,
+/// selain itu salinan quoted. Salinan quoted view-once dari WhatsApp
+/// mediaKey/url/directPath-nya dilucuti (privasi), jadi mengunduh
+/// dari quoted saja hampir selalu gagal — pesan asli yang diterima
+/// bot (ter-cache saat masuk) yang punya kunci unduhan lengkap.
+/// Return (pesan, dari_cache).
+pub fn pick_rvo_source(
+    cached: Option<wa::Message>,
+    quoted: &wa::Message,
+) -> (wa::Message, bool) {
+    match cached {
+        Some(msg) => (msg, true),
+        None => (quoted.clone(), false),
+    }
+}
+
 pub async fn readvo(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(quoted) = &ctx.m.quoted else {
         return ctx
@@ -758,15 +775,29 @@ pub async fn readvo(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     };
-    let base = quoted.message.get_base_message();
-    let is_vo = quoted.message.is_view_once();
-    let mime = setup::media_mimetype(&quoted.message);
+    // Pesan asli dari cache (stanza_id quoted = id pesan asli).
+    let cached = if quoted.id.is_empty() {
+        None
+    } else {
+        ctx.state
+            .peek_cached_message(&ctx.m.chat.to_string(), &quoted.id)
+            .map(|c| c.message)
+    };
+    eprintln!(
+        "[rvo] cache {} chat={} id={}",
+        if cached.is_some() { "hit" } else { "miss" },
+        ctx.m.chat,
+        quoted.id
+    );
+    let (source, from_cache) = pick_rvo_source(cached, &quoted.message);
+    let base = source.get_base_message();
+    let mime = setup::media_mimetype(&source);
     if mime.is_empty() {
         // View once teks: tampilkan teksnya.
-        if !quoted.text.is_empty() {
-            return ctx
-                .reply(format!("👁️ *View Once*\n\n{}", quoted.text))
-                .await;
+        let text = crate::core::serialize::extract_body(&source);
+        let text = if text.is_empty() { quoted.text.clone() } else { text };
+        if !text.is_empty() {
+            return ctx.reply(format!("👁️ *View Once*\n\n{text}")).await;
         }
         return ctx
             .reply("❌ Pesan yang di-reply tidak mengandung media/teks view once.")
@@ -780,15 +811,17 @@ pub async fn readvo(ctx: &Ctx) -> anyhow::Result<()> {
             format!("👁️ *View Once*\n\n{cap}")
         }
     };
-    let _ = is_vo; // tetap dibuka walau bukan view once (reply media biasa)
-    let bytes = match setup::download_media(ctx.client(), &quoted.message).await {
+    let bytes = match setup::download_media(ctx.client(), &source).await {
         Ok(b) => b,
         Err(e) => {
+            let hint = if from_cache {
+                "mungkin sudah kedaluwarsa di server WhatsApp"
+            } else {
+                "pesan aslinya tidak ada di cache bot (pesan masuk sebelum bot online / cache sudah terbuang), dan salinan quoted view-once tidak membawa kunci unduhan"
+            };
             return ctx
-                .reply(format!(
-                    "❌ Gagal mengunduh media view once (mungkin sudah kedaluwarsa): {e}"
-                ))
-                .await
+                .reply(format!("❌ Gagal mengunduh media view once: {hint}. ({e})"))
+                .await;
         }
     };
     if mime.starts_with("image/") {
@@ -872,5 +905,42 @@ mod tests {
         std::fs::write("/home/hatch/workspace/iqc-sample2.png", png).unwrap();
         let png2 = render_iqc("Abyan", "halo", "09:41").unwrap();
         std::fs::write("/home/hatch/workspace/iqc-sample2-short.png", png2).unwrap();
+    }
+
+    #[test]
+    fn rvo_sumber_dari_cache() {
+        // Quoted view-once: wrapper V2, media tanpa mediaKey (dilucuti WA).
+        let mut img = wa::message::ImageMessage::default();
+        img.mimetype = Some("image/jpeg".into());
+        img.view_once = Some(true);
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(img);
+        let mut quoted = wa::Message::default();
+        let mut fp = wa::message::FutureProofMessage::default();
+        fp.message = MessageField::some(inner);
+        quoted.view_once_message_v2 = MessageField::some(fp);
+        assert!(quoted.is_view_once());
+        assert_eq!(setup::media_mimetype(&quoted), "image/jpeg");
+
+        // Tanpa cache: jatuh ke quoted.
+        let (src, from_cache) = pick_rvo_source(None, &quoted);
+        assert!(!from_cache);
+        assert!(src.is_view_once());
+
+        // Dengan cache: pesan asli (punya mediaKey) yang dipakai.
+        let mut img2 = wa::message::ImageMessage::default();
+        img2.mimetype = Some("image/jpeg".into());
+        img2.view_once = Some(true);
+        img2.media_key = Some(vec![7u8; 32]);
+        let mut original = wa::Message::default();
+        original.image_message = MessageField::some(img2);
+        let (src, from_cache) = pick_rvo_source(Some(original), &quoted);
+        assert!(from_cache);
+        let key = src
+            .get_base_message()
+            .image_message
+            .as_option()
+            .and_then(|m| m.media_key.clone());
+        assert_eq!(key, Some(vec![7u8; 32]));
     }
 }

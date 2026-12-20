@@ -213,4 +213,31 @@ mod tests {
         msg.interactive_response_message = MessageField::some(resp);
         assert_eq!(extract_body(&msg), ".ping");
     }
+
+    #[test]
+    fn view_once_v2_wrapper_terbuka() {
+        // Bentuk pesan view-once modern: viewOnceMessageV2 > imageMessage.
+        let mut img = wa::message::ImageMessage::default();
+        img.mimetype = Some("image/jpeg".into());
+        img.caption = Some("rahasia".into());
+        img.view_once = Some(true);
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(img);
+        let mut fp = wa::message::FutureProofMessage::default();
+        fp.message = MessageField::some(inner);
+        let mut msg = wa::Message::default();
+        msg.view_once_message_v2 = MessageField::some(fp);
+        assert!(msg.is_view_once());
+        assert_eq!(message_type(&msg), "imageMessage");
+        assert_eq!(extract_body(&msg), "rahasia");
+
+        // Varian audio inline flag tanpa wrapper.
+        let mut aud = wa::message::AudioMessage::default();
+        aud.mimetype = Some("audio/ogg".into());
+        aud.view_once = Some(true);
+        let mut msg2 = wa::Message::default();
+        msg2.audio_message = MessageField::some(aud);
+        assert!(msg2.is_view_once());
+        assert_eq!(message_type(&msg2), "audioMessage");
+    }
 }

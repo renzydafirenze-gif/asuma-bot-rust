@@ -25,13 +25,17 @@ pub fn contains_group_link(text: &str) -> bool {
 
 /// Cache pesan untuk antidelete (semua chat; repost hanya bila fitur aktif).
 pub fn cache_incoming(state: &AppState, m: &Msg) {
-    if m.from_me || m.id.is_empty() {
+    // from_me ikut di-cache: .rvo butuh pesan asli view-once yang
+    // dikirim akun bot sendiri dari HP (antidelete tetap melewati
+    // pesan sendiri di handle_revoke).
+    if m.id.is_empty() {
         return;
     }
     state.cache_message(
         &m.chat.to_string(),
         CachedMessage {
             id: m.id.clone(),
+            from_me: m.from_me,
             sender_number: m.sender_number.clone(),
             push_name: m.push_name.clone(),
             text: m.body.clone(),
@@ -62,6 +66,9 @@ pub async fn handle_revoke(state: &AppState, m: &Msg) -> bool {
     let Some(cached) = cached else {
         return true;
     };
+    if cached.from_me {
+        return true;
+    }
     let who = if cached.push_name.is_empty() {
         cached.sender_number.clone()
     } else {

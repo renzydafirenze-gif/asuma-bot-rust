@@ -19,7 +19,7 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
         "menu" | "help" => main::menu::run(ctx).await?,
         // general (status: info.js & status.js sama-sama mengklaim;
         // di Rust `status` diarahkan ke status.js, `info/botinfo` ke info.js)
-        "ping" => general::ping::run(ctx).await?,
+        "ping" | "pong" | "speed" | "latency" => general::ping::run(ctx).await?,
         "info" | "botinfo" => general::info::run(ctx).await?,
         "status" | "botstatus" => general::status::run(ctx).await?,
         // group
@@ -33,6 +33,7 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
         "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete" => {
             group::manage::run(ctx).await?
         }
+        "kudeta" | "antikudeta" => group::kudeta::run(ctx).await?,
         // media
         "sticker" | "s" => media::sticker::run(ctx).await?,
         "toimg" | "toimage" | "stickertoimg" | "tovid" | "tovideo" | "tomp4" => {
@@ -48,9 +49,12 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
             downloader::tiktok::run(ctx).await?
         }
         "play" | "ytmp3" | "ytmp4" => downloader::youtube::run(ctx).await?,
-        "igdl" | "ig" | "instagram" => downloader::instagram::run(ctx).await?,
+        "igdl" | "ig" | "instagram" | "instagramdl" => downloader::instagram::run(ctx).await?,
         // tools
         "get" | "fetch" | "curl" => tools::get::run(ctx).await?,
+        "ssweb" | "screenshot" => tools::web::ssweb(ctx).await?,
+        "scrape" => tools::web::scrape_page(ctx).await?,
+        "headers" => tools::web::headers(ctx).await?,
         "cuaca" => tools::info::cuaca(ctx).await?,
         "sholat" | "jadwalsholat" => tools::info::sholat(ctx).await?,
         "wiki" | "wikipedia" => tools::info::wiki(ctx).await?,

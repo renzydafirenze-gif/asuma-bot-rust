@@ -79,6 +79,9 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         handle_status(&state, &m).await;
         return;
     }
+    // Cache pesan masuk SEBELUM filter mode: .rvo/antidelete butuh
+    // pesan asli (termasuk view-once) walau mode self aktif.
+    plugins::group::guard::cache_incoming(&state, &m);
     // Catatan: ID pesan WA Web diawali "3EB0" — jangan difilter,
     // itu pesan pengguna asli dari WhatsApp Web.
     // Mode self: hanya fromMe yang diproses (filter index.js).
@@ -89,8 +92,6 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     if plugins::group::guard::handle_revoke(&state, &m).await {
         return;
     }
-    // Cache pesan untuk antidelete (termasuk media tanpa caption).
-    plugins::group::guard::cache_incoming(&state, &m);
     if m.body.is_empty() {
         return;
     }
@@ -137,8 +138,12 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let needs_meta = matches!(
         command.as_str(),
         "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete"
-            | "hidetag" | "tagall"
-    ) || plugins::group::guard::contains_group_link(&m.body);
+            | "kudeta" | "antikudeta"
+            | "hidetag" | "tagall" | "siapa" | "top" | "top5" | "toplist" | "tod" | "spin"
+            | "putarbotol" | "todgame" | "sulap" | "magic" | "magictrick"
+            | "werewolf" | "ww" | "wwstart" | "wwend"
+    ) || plugins::extra::conv_group::COMMANDS.contains(&command.as_str())
+        || plugins::group::guard::contains_group_link(&m.body);
     if m.is_group && needs_meta {
         let meta_fetch = tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -191,6 +196,13 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     if plugins::tools::fun::family100_hook(&state, &m).await {
         return;
     }
+    // Kuis conv_fun (tebak*/asahotak/dll): jawaban tanpa prefix
+    // dikonsumsi sebagai jawaban kuis yang sedang berjalan.
+    if used_prefix.is_empty()
+        && plugins::extra::conv_fun::answer_hook(&state, &m).await
+    {
+        return;
+    }
 
     logger::log_box(
         if m.is_group { "PESAN GRUP" } else { "PESAN PRIVAT" },
@@ -225,6 +237,14 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         }
         return;
     }
+
+    // Penegakan grup batch konversi (anti*/mute/slowmode/banchat/
+    // autoreply): pesan yang ditindak tidak di-dispatch. Statistik
+    // dicatat setelah penegakan.
+    if plugins::extra::conv_group::enforce_message(&ctx).await {
+        return;
+    }
+    plugins::extra::conv_group::note_message(&ctx);
 
     match plugins::dispatch(&ctx).await {
         Ok(true) => {}

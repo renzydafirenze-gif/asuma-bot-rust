@@ -79,6 +79,123 @@ pub async fn send_video(
     Ok(())
 }
 
+/// Satu item album WhatsApp (foto atau video).
+pub enum AlbumItem {
+    Image(Vec<u8>),
+    Video(Vec<u8>),
+}
+
+/// Pesan induk album: Message.albumMessage (field 83) hanya
+/// mengumumkan jumlah foto/video yang akan menyusul sebagai anak.
+pub fn build_album_parent_message(image_count: u32, video_count: u32) -> wa::Message {
+    let mut album = wa::message::AlbumMessage::default();
+    album.expected_image_count = Some(image_count);
+    album.expected_video_count = Some(video_count);
+    let mut msg = wa::Message::default();
+    msg.album_message = MessageField::some(album);
+    msg
+}
+
+/// Bungkus pesan media jadi anak album: associatedChildMessage
+/// (field 91) + messageContextInfo.messageAssociation
+/// (MEDIA_ALBUM, parentMessageKey induk). Helper resmi wacore.
+pub fn build_album_child_message(inner: wa::Message, parent_key: wa::MessageKey) -> wa::Message {
+    whatsapp_rust::wacore::proto_helpers::wrap_as_album_child(inner, parent_key)
+}
+
+/// Kirim banyak foto/video sebagai satu album WhatsApp (bukan spam
+/// satu-satu): pesan induk albumMessage, lalu tiap media sebagai
+/// associatedChildMessage. Caption menempel di item pertama.
+/// Album WhatsApp maks 30 item; lebih dari itu dipecah beberapa
+/// album. Satu item saja dikirim biasa tanpa induk.
+pub async fn send_album(
+    client: &Arc<Client>,
+    jid: &Jid,
+    items: Vec<AlbumItem>,
+    caption: Option<&str>,
+) -> anyhow::Result<()> {
+    const MAX_PER_ALBUM: usize = 30;
+    if items.len() < 2 {
+        return match items.into_iter().next() {
+            Some(AlbumItem::Image(bytes)) => send_image(client, jid, bytes, caption).await,
+            Some(AlbumItem::Video(bytes)) => {
+                send_video(client, jid, bytes, caption, false).await
+            }
+            None => Ok(()),
+        };
+    }
+    let mut items = items.into_iter().peekable();
+    let mut first_album = true;
+    while items.peek().is_some() {
+        let chunk: Vec<AlbumItem> = items.by_ref().take(MAX_PER_ALBUM).collect();
+        let image_count = chunk
+            .iter()
+            .filter(|i| matches!(i, AlbumItem::Image(_)))
+            .count() as u32;
+        let video_count = chunk.len() as u32 - image_count;
+        // Upload semua anak bersamaan, kirim tetap berurutan.
+        let mut set = tokio::task::JoinSet::new();
+        for (i, item) in chunk.into_iter().enumerate() {
+            let client = client.clone();
+            set.spawn(async move {
+                let (bytes, media_type) = match item {
+                    AlbumItem::Image(b) => (b, MediaType::Image),
+                    AlbumItem::Video(b) => (b, MediaType::Video),
+                };
+                let upload = client
+                    .upload(bytes, media_type, UploadOptions::default())
+                    .await?;
+                anyhow::Ok((i, media_type, upload))
+            });
+        }
+        let mut uploaded: Vec<Option<(MediaType, whatsapp_rust::upload::UploadResponse)>> =
+            (0..(image_count + video_count) as usize).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            let (i, media_type, upload) = joined??;
+            uploaded[i] = Some((media_type, upload));
+        }
+        let parent = client
+            .send_message(
+                jid.clone(),
+                build_album_parent_message(image_count, video_count),
+            )
+            .await?;
+        let mut parent_key = wa::MessageKey::default();
+        parent_key.remote_jid = Some(jid.to_string());
+        parent_key.from_me = Some(true);
+        parent_key.id = Some(parent.message_id.to_string());
+        for (i, slot) in uploaded.into_iter().enumerate() {
+            let (media_type, upload) =
+                slot.ok_or_else(|| anyhow::anyhow!("upload album hilang"))?;
+            let cap = if first_album && i == 0 { caption } else { None };
+            let inner = match media_type {
+                MediaType::Video => {
+                    let mut opts = VideoOptions::default();
+                    if let Some(c) = cap {
+                        opts = opts.with_caption(c);
+                    }
+                    media::video_message(upload, opts)
+                }
+                _ => {
+                    let mut opts = ImageOptions::default();
+                    if let Some(c) = cap {
+                        opts = opts.with_caption(c);
+                    }
+                    media::image_message(upload, opts)
+                }
+            };
+            client
+                .send_message(
+                    jid.clone(),
+                    build_album_child_message(inner, parent_key.clone()),
+                )
+                .await?;
+        }
+        first_album = false;
+    }
+    Ok(())
+}
+
 pub async fn send_document(
     client: &Arc<Client>,
     jid: &Jid,
@@ -195,4 +312,216 @@ pub fn media_mimetype(msg: &wa::Message) -> String {
             .unwrap_or_else(|| "application/octet-stream".into());
     }
     String::new()
+}
+
+/// Stiker bersuara native WhatsApp (fitur stiker suara 2026):
+/// Message.audioStickerMessage (field 134) = FutureProofMessage
+/// membungkus Message.stickerMessage, dan StickerMessage.audio
+/// (oneof field 26) = AudioMessage Ogg/Opus ptt=false. Stiker dan
+/// audio di-upload terpisah sebagai media terenkripsi masing-masing.
+/// Salinan field UploadResponse (struct-nya non_exhaustive).
+pub struct UploadedMedia {
+    pub url: String,
+    pub direct_path: String,
+    pub media_key: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_length: u64,
+    pub media_key_timestamp: i64,
+    pub streaming_sidecar: Option<Vec<u8>>,
+}
+
+impl From<whatsapp_rust::upload::UploadResponse> for UploadedMedia {
+    fn from(u: whatsapp_rust::upload::UploadResponse) -> Self {
+        Self {
+            url: u.url,
+            direct_path: u.direct_path,
+            media_key: u.media_key.to_vec(),
+            file_sha256: u.file_sha256.to_vec(),
+            file_enc_sha256: u.file_enc_sha256.to_vec(),
+            file_length: u.file_length,
+            media_key_timestamp: u.media_key_timestamp,
+            streaming_sidecar: u.streaming_sidecar,
+        }
+    }
+}
+
+pub fn build_audio_sticker_message(
+    sticker: UploadedMedia,
+    audio: UploadedMedia,
+    is_animated: bool,
+    seconds: u32,
+    waveform: Vec<u8>,
+) -> wa::Message {
+    let mut audio_msg = wa::message::AudioMessage::default();
+    audio_msg.url = Some(audio.url);
+    audio_msg.direct_path = Some(audio.direct_path);
+    audio_msg.media_key = Some(audio.media_key);
+    audio_msg.file_sha256 = Some(audio.file_sha256);
+    audio_msg.file_enc_sha256 = Some(audio.file_enc_sha256);
+    audio_msg.file_length = Some(audio.file_length);
+    audio_msg.media_key_timestamp = Some(audio.media_key_timestamp);
+    audio_msg.streaming_sidecar = audio.streaming_sidecar;
+    audio_msg.mimetype = Some("audio/ogg; codecs=opus".to_string());
+    audio_msg.seconds = Some(seconds);
+    audio_msg.ptt = Some(false);
+    if !waveform.is_empty() {
+        audio_msg.waveform = Some(waveform);
+    }
+
+    let mut sticker_msg = wa::message::StickerMessage::default();
+    sticker_msg.url = Some(sticker.url);
+    sticker_msg.direct_path = Some(sticker.direct_path);
+    sticker_msg.media_key = Some(sticker.media_key);
+    sticker_msg.file_sha256 = Some(sticker.file_sha256);
+    sticker_msg.file_enc_sha256 = Some(sticker.file_enc_sha256);
+    sticker_msg.file_length = Some(sticker.file_length);
+    sticker_msg.media_key_timestamp = Some(sticker.media_key_timestamp);
+    sticker_msg.mimetype = Some("image/webp".to_string());
+    sticker_msg.width = Some(512);
+    sticker_msg.height = Some(512);
+    sticker_msg.is_animated = Some(is_animated);
+    sticker_msg.audio = Some(wa::message::sticker_message::Audio::AudioMessage(
+        Box::new(audio_msg),
+    ));
+
+    let mut inner = wa::Message::default();
+    inner.sticker_message = MessageField::some(sticker_msg);
+    let mut fp = wa::message::FutureProofMessage::default();
+    fp.message = MessageField::some(inner);
+    let mut msg = wa::Message::default();
+    msg.audio_sticker_message = MessageField::some(fp);
+    msg
+}
+
+/// Kirim stiker bersuara: webp (sudah 512x512 <=500KB) + opus
+/// (mono 48kHz <=10dtk) di-upload terpisah lalu dibungkus native.
+pub async fn send_audio_sticker(
+    client: &Arc<Client>,
+    jid: &Jid,
+    webp: Vec<u8>,
+    opus: Vec<u8>,
+    seconds: u32,
+    waveform: Vec<u8>,
+    packname: &str,
+    author: &str,
+) -> anyhow::Result<()> {
+    let webp = exif::write_exif(&webp, packname, author).unwrap_or(webp);
+    let is_animated = crate::core::media::webp_is_animated(&webp);
+    let sticker_upload = client
+        .upload(webp, MediaType::Sticker, UploadOptions::default())
+        .await?;
+    let audio_upload = client
+        .upload(opus, MediaType::Audio, UploadOptions::default())
+        .await?;
+    let msg = build_audio_sticker_message(
+        sticker_upload.into(),
+        audio_upload.into(),
+        is_animated,
+        seconds,
+        waveform,
+    );
+    client.send_message(jid.clone(), msg).await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod audio_sticker_tests {
+    use super::*;
+    fn fake_upload(url: &str) -> UploadedMedia {
+        UploadedMedia {
+            url: url.to_string(),
+            direct_path: format!("/v/{url}"),
+            media_key: vec![7u8; 32],
+            file_enc_sha256: vec![8u8; 32],
+            file_sha256: vec![9u8; 32],
+            file_length: 12345,
+            media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: None,
+        }
+    }
+
+    #[test]
+    fn struktur_audio_sticker_native() {
+        let msg = build_audio_sticker_message(
+            fake_upload("sticker"),
+            fake_upload("audio"),
+            true,
+            4,
+            vec![10, 50, 100],
+        );
+        // Field 134 FutureProof -> stickerMessage -> audio oneof 26.
+        let fp = msg.audio_sticker_message.as_option().expect("audioStickerMessage");
+        let inner = fp.message.as_option().expect("futureProof.message");
+        let sticker = inner.sticker_message.as_option().expect("stickerMessage");
+        assert_eq!(sticker.mimetype.as_deref(), Some("image/webp"));
+        assert_eq!(sticker.is_animated, Some(true));
+        assert_eq!(sticker.width, Some(512));
+        match &sticker.audio {
+            Some(wa::message::sticker_message::Audio::AudioMessage(a)) => {
+                assert_eq!(a.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+                assert_eq!(a.ptt, Some(false));
+                assert_eq!(a.seconds, Some(4));
+                assert_eq!(a.waveform.as_deref(), Some(&[10u8, 50, 100][..]));
+                assert!(a.media_key.is_some() && a.url.is_some());
+            }
+            other => panic!("audio oneof salah: {other:?}"),
+        }
+        // Bukan stiker polos di level atas.
+        assert!(msg.sticker_message.as_option().is_none());
+    }
+}
+
+#[cfg(test)]
+mod album_tests {
+    use super::*;
+
+    #[test]
+    fn struktur_album_parent_dan_child() {
+        let parent = build_album_parent_message(7, 1);
+        let album = parent.album_message.as_option().expect("albumMessage");
+        assert_eq!(album.expected_image_count, Some(7));
+        assert_eq!(album.expected_video_count, Some(1));
+
+        let mut key = wa::MessageKey::default();
+        key.remote_jid = Some("120363000000000000@g.us".to_string());
+        key.from_me = Some(true);
+        key.id = Some("PARENT123".to_string());
+        let mut image = wa::message::ImageMessage::default();
+        image.url = Some("https://mmg.whatsapp.net/x".to_string());
+        image.caption = Some("halo".to_string());
+        let mut inner = wa::Message::default();
+        inner.image_message = MessageField::some(image);
+        let child = build_album_child_message(inner, key);
+        // Anak dibungkus associatedChildMessage, bukan image polos.
+        assert!(child.image_message.as_option().is_none());
+        let fp = child
+            .associated_child_message
+            .as_option()
+            .expect("associatedChildMessage");
+        let inner = fp.message.as_option().expect("child inner");
+        assert_eq!(
+            inner
+                .image_message
+                .as_option()
+                .and_then(|m| m.caption.as_deref()),
+            Some("halo")
+        );
+        let ctx = child
+            .message_context_info
+            .as_option()
+            .expect("messageContextInfo");
+        let assoc = ctx.message_association.as_option().expect("association");
+        assert_eq!(
+            assoc.association_type,
+            Some(wa::message_association::AssociationType::MEDIA_ALBUM)
+        );
+        let parent_key = assoc.parent_message_key.as_option().expect("parentKey");
+        assert_eq!(parent_key.id.as_deref(), Some("PARENT123"));
+        assert_eq!(parent_key.from_me, Some(true));
+        assert_eq!(
+            parent_key.remote_jid.as_deref(),
+            Some("120363000000000000@g.us")
+        );
+    }
 }

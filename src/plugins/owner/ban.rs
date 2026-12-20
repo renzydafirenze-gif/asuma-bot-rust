@@ -380,14 +380,14 @@ mod tests {
         // Owner di config + nomor bot sendiri.
         let protected = vec![
             "6281111111111".to_string(),
-            "6283197254159".to_string(),
+            "6281000000000".to_string(),
         ];
         assert_eq!(
             ban_number(&mut bans, "081111111111", "", "x", 1, &protected),
             BanOutcome::Protected
         );
         assert_eq!(
-            ban_number(&mut bans, "6283197254159", "", "x", 1, &protected),
+            ban_number(&mut bans, "6281000000000", "", "x", 1, &protected),
             BanOutcome::Protected
         );
         assert!(bans.is_empty());

@@ -1,8 +1,7 @@
-//! .tt/.tiktok/.ttmp4/.ttdl (video) & .ttmp3 (audio) via yt-dlp
-//! subprocess (tanpa API). Batas ukuran 64 MB, timeout, file temp
-//! selalu dibersihkan. Postingan foto/carousel: yt-dlp mengembalikan
-//! gambar sebagai entri terpisah bila didukung; bila tidak, kegagalan
-//! dilaporkan apa adanya.
+//! .tt/.tiktok/.ttmp4/.ttdl (video) & .ttmp3 (audio).
+//! Utama: tikwm tanpa watermark (port @asuma-labs/scrape, MIT),
+//! HD bila tersedia. Cadangan: yt-dlp subprocess bila tikwm gagal.
+//! Batas ukuran 64 MB, timeout, file temp selalu dibersihkan.
 
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -11,6 +10,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::lib::handle::Ctx;
+use crate::lib::scrape::{self, TiktokData};
 use crate::lib::setup;
 
 const MAX_MB: u64 = 64;
@@ -73,6 +73,11 @@ async fn run_ytdlp(url: &str, audio_only: bool, dir: &PathBuf) -> anyhow::Result
     let mut cmd = Command::new("yt-dlp");
     cmd.args([
         "--no-warnings",
+        // Fragment paralel + chunk besar: CDN men-throttle per koneksi.
+        "--concurrent-fragments", "8",
+        "--buffer-size", "64K",
+        "--http-chunk-size", "10M",
+        "--socket-timeout", "20",
         "--restrict-filenames",
         "--write-info-json",
         &format!("--max-filesize={MAX_MB}M"),
@@ -81,7 +86,9 @@ async fn run_ytdlp(url: &str, audio_only: bool, dir: &PathBuf) -> anyhow::Result
     ])
     .arg(&out_template);
     if audio_only {
-        cmd.args(["-x", "--audio-format", "mp3", "--audio-quality", "128K"]);
+        // Tanpa -x mp3: send_audio mengonversi ke Opus, transcode
+        // mp3 di sini cuma menambah satu encode penuh.
+        cmd.args(["-f", "ba[acodec^=opus]/ba/b"]);
     } else {
         // Video mp4 tunggal bila ada; untuk foto, format gambar terbaik.
         cmd.args(["-f", "b[ext=mp4]/bv*+ba/b", "--merge-output-format", "mp4"]);
@@ -155,7 +162,7 @@ fn is_image(path: &PathBuf) -> bool {
 }
 
 /// Caption dari metadata yt-dlp, format mirip versi API lama.
-fn caption(info: Option<&serde_json::Value>, photo: bool, index: usize, total: usize) -> String {
+fn caption(info: Option<&serde_json::Value>, photo: bool, _index: usize, total: usize) -> String {
     let s = |key: &str| {
         info.and_then(|v| v.get(key))
             .and_then(|v| v.as_str())
@@ -172,12 +179,11 @@ fn caption(info: Option<&serde_json::Value>, photo: bool, index: usize, total: u
     let author_id = s("uploader_id").trim_start_matches('@');
     if photo {
         format!(
-            "📸 *TikTok Foto*\n\n*👤 Author:* {} (@{author_id})\n*🎬 Judul:* {}\n*❤️ Likes:* {}\n*💬 Comments:* {}\n\nFoto {}/{total}",
+            "📸 *TikTok Foto* ({total} foto)\n\n*👤 Author:* {} (@{author_id})\n*🎬 Judul:* {}\n*❤️ Likes:* {}\n*💬 Comments:* {}",
             s("uploader"),
             s("title"),
             n("like_count"),
-            n("comment_count"),
-            index + 1
+            n("comment_count")
         )
     } else {
         format!(
@@ -208,6 +214,14 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
 
     ctx.reply("⏳ Mengunduh, tunggu sebentar...").await?;
     let audio_only = ctx.command == "ttmp3";
+    // Utama tikwm (tanpa watermark); gagal -> cadangan yt-dlp.
+    match scrape::fetch_tiktok(&url).await {
+        Ok(data) => match send_tikwm(ctx, &data, audio_only).await {
+            Ok(()) => return Ok(()),
+            Err(e) => eprintln!("tikwm gagal kirim ({e}), fallback yt-dlp"),
+        },
+        Err(e) => eprintln!("tikwm gagal ({e}), fallback yt-dlp"),
+    }
     let dir = unique_temp_dir();
     let result = run_ytdlp(&url, audio_only, &dir).await;
     let outcome = match result {
@@ -216,6 +230,80 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     };
     let _ = tokio::fs::remove_dir_all(&dir).await;
     outcome
+}
+
+fn tikwm_caption(data: &TiktokData, photo: bool, _index: usize, total: usize) -> String {
+    let author = data.author_nickname.as_deref().unwrap_or("-");
+    let username = data.author_username.as_deref().unwrap_or("-");
+    let title = data.title.as_deref().unwrap_or("-");
+    let n = |v: Option<u64>| v.map(|v| v.to_string()).unwrap_or_else(|| "-".into());
+    if photo {
+        format!(
+            "📸 *TikTok Foto* ({total} foto)\n\n*👤 Author:* {author} (@{username})\n*🎬 Judul:* {title}\n*❤️ Likes:* {}\n*💬 Comments:* {}",
+            n(data.likes),
+            n(data.comments)
+        )
+    } else {
+        format!(
+            "🎵 *TikTok Video*\n\n*👤Author:* {author} (@{username})\n*🎬Judul:* {title}\n*📊Views:* {}\n*❤️Likes:* {}\n*💬Comments:* {}\n*🔁Share:* {}",
+            n(data.plays),
+            n(data.likes),
+            n(data.comments),
+            n(data.shares)
+        )
+    }
+}
+
+async fn send_tikwm(ctx: &Ctx, data: &TiktokData, audio_only: bool) -> anyhow::Result<()> {
+    let cap_bytes = (MAX_MB * 1024 * 1024) as usize;
+    if audio_only {
+        let url = data
+            .music_url
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("tikwm: audio tidak tersedia"))?;
+        let bytes = scrape::download_bytes(url, cap_bytes).await?;
+        return setup::send_audio(ctx.client(), ctx.chat(), bytes, false).await;
+    }
+    if !data.images.is_empty() {
+        // Unduh semua foto carousel bersamaan, kirim tetap berurutan.
+        let total = data.images.len().min(MAX_ITEMS);
+        let mut set = tokio::task::JoinSet::new();
+        for (i, url) in data.images.iter().take(MAX_ITEMS).enumerate() {
+            let url = url.clone();
+            set.spawn(async move {
+                scrape::download_bytes(&url, cap_bytes)
+                    .await
+                    .map(|bytes| (i, bytes))
+            });
+        }
+        let mut downloaded: Vec<Option<Vec<u8>>> = (0..total).map(|_| None).collect();
+        while let Some(joined) = set.join_next().await {
+            let (i, bytes) = joined??;
+            downloaded[i] = Some(bytes);
+        }
+        let mut items = Vec::with_capacity(total);
+        for bytes in downloaded {
+            let bytes = bytes.ok_or_else(|| anyhow::anyhow!("foto carousel hilang"))?;
+            items.push(setup::AlbumItem::Image(bytes));
+        }
+        let cap = tikwm_caption(data, true, 0, total);
+        setup::send_album(ctx.client(), ctx.chat(), items, Some(&cap)).await?;
+        return Ok(());
+    }
+    // HD tanpa watermark bila ukurannya masuk batas, selain itu play biasa.
+    let hd_ok = data
+        .size_hd
+        .map(|s| s <= MAX_MB * 1024 * 1024)
+        .unwrap_or(true);
+    let url = if hd_ok {
+        data.play_hd.as_deref().or(data.play.as_deref())
+    } else {
+        data.play.as_deref()
+    }
+    .ok_or_else(|| anyhow::anyhow!("tikwm: URL video tidak tersedia"))?;
+    let bytes = scrape::download_bytes(url, cap_bytes).await?;
+    let cap = tikwm_caption(data, false, 0, 1);
+    setup::send_video(ctx.client(), ctx.chat(), bytes, Some(&cap), false).await
 }
 
 async fn send_downloaded(ctx: &Ctx, dl: &Downloaded, audio_only: bool) -> anyhow::Result<()> {
@@ -228,6 +316,20 @@ async fn send_downloaded(ctx: &Ctx, dl: &Downloaded, audio_only: bool) -> anyhow
         return setup::send_audio(ctx.client(), ctx.chat(), bytes, false).await;
     }
     let total = dl.files.len();
+    // Carousel foto yt-dlp: satu album, bukan spam satu-satu.
+    if total > 1 && dl.files.iter().all(is_image) {
+        let mut items = Vec::with_capacity(total);
+        for path in &dl.files {
+            let bytes = tokio::fs::read(path).await.unwrap_or_default();
+            if !bytes.is_empty() {
+                items.push(setup::AlbumItem::Image(bytes));
+            }
+        }
+        if items.len() > 1 {
+            let cap = caption(info, true, 0, items.len());
+            return setup::send_album(ctx.client(), ctx.chat(), items, Some(&cap)).await;
+        }
+    }
     for (i, path) in dl.files.iter().enumerate() {
         let bytes = tokio::fs::read(path).await.unwrap_or_default();
         if bytes.is_empty() {

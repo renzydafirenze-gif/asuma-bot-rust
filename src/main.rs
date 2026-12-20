@@ -21,6 +21,7 @@ use state::AppState;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    plugins::main::menu::init_uptime();
     // ureq/rustls butuh CryptoProvider terpasang.
     let _ = rustls::crypto::ring::default_provider().install_default();
     let mut cfg = Config::load();
@@ -56,7 +57,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .on_event_for(&[EventKind::GroupUpdate], move |event, client| {
             let state = state_group.clone();
             async move {
-                plugins::group::guard::handle_group_event(state, event, client).await;
+                plugins::group::guard::handle_group_event(state.clone(), event.clone(), client.clone()).await;
+                plugins::group::kudeta::handle_group_event(state, event, client).await;
             }
         })
         .on_qr_code(|code, _timeout| async move {
