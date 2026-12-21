@@ -75,6 +75,10 @@ const TOOLS: &[Row] = &[
     (".family100", ".family100", "Game tebak jawaban Family 100"),
     (".cekresi", ".cekresi [kurir] <resi>", "Lacak paket JNE/J&T/SiCepat/AnterAja/dll (alias: .resi)"),
     (".hp", ".hp <nama hp>", "Spesifikasi + harga HP (alias: .carihp .spekhp)"),
+    (".anime", ".anime <judul>", "Info anime AniList (trending/jadwal)"),
+    (".crypto", ".crypto <simbol>", "Harga crypto CoinGecko (alias: .kripto, top)"),
+    (".hotnews", ".hotnews", "Headline berita Indonesia terkini"),
+    (".vs", ".vs <soc1> vs <soc2>", "Banding skor SoC + kesimpulan (alias: .vssoc)"),
 ];
 
 const GROUP: &[Row] = &[
@@ -92,6 +96,8 @@ const GROUP: &[Row] = &[
     (".add", ".add <nomor>", "Tambah anggota (admin)"),
     (".kudeta", ".kudeta", "Turunkan semua admin kecuali bot (admin/owner)"),
     (".antikudeta", ".antikudeta on/off/log", "Penjaga admin: pelaku unadmin diturunkan, korban dinaikkan lagi (admin/owner)"),
+    (".menfess", ".menfess <pesan>", "Pesan anonim di grup (dari DM: .menfess <link grup> <pesan>)"),
+    (".cekgroup", ".cekgroup [link grup]", "Info grup + pembuatnya masih di grup/sudah out (alias: .infogrup .groupinfo)"),
 ];
 
 
@@ -129,7 +135,8 @@ const RELIGI_INFO: &[Row] = &[
     (".kurs", ".kurs <mata uang>", "Kurs mata uang"),
     (".npm", ".npm <paket>", "Cari paket npm"),
     (".lirik", ".lirik <judul>", "Lirik lagu"),
-    (".pin", ".pin <kata kunci>", "Cari gambar Pinterest"),
+    (".pin", ".pin <kata kunci> [jumlah]", "Album gambar Pinterest maks 10 (alias: .pinterest)"),
+    (".pin2", ".pin2 <kata kunci>", "Satu gambar Pinterest acak"),
     (".wallpaper", ".wallpaper <kata kunci>", "Cari wallpaper Wallhaven (alias: .wp)"),
     (".kalkulator", ".kalkulator <rumus>", "Kalkulator (alias: .calc)"),
     (".base64", ".base64 <teks>", "Encode/decode base64"),
@@ -208,6 +215,7 @@ const OSINT: &[Row] = &[
     (".robloxstalk", ".robloxstalk <nama>", "Profil Roblox publik"),
     (".ffstalk", ".ffstalk <id>", "Nickname Free Fire"),
     (".genshinstalk", ".genshinstalk <uid>", "Showcase Genshin publik"),
+    (".wastalk", ".wastalk <nomor>", "Profil WhatsApp publik sekali cek (alias: .cekwa)"),
 ];
 
 const OWNER_JADIBOT: &[Row] = &[

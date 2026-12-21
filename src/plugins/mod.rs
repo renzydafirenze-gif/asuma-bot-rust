@@ -34,6 +34,9 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
             group::manage::run(ctx).await?
         }
         "kudeta" | "antikudeta" => group::kudeta::run(ctx).await?,
+        // .cekgroup menimpa alias groupinfo lama di conv_group/
+        // conv_owner (dispatch ini jalan sebelum extra).
+        "cekgroup" | "infogrup" | "groupinfo" => group::cekgroup::run(ctx).await?,
         // media
         "sticker" | "s" => media::sticker::run(ctx).await?,
         "toimg" | "toimage" | "stickertoimg" | "tovid" | "tovideo" | "tomp4" => {

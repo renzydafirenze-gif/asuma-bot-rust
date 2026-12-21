@@ -10,6 +10,7 @@
 
 pub mod conv_ai;
 pub mod exif_pack;
+pub mod five_pack;
 pub mod conv_fun;
 pub mod conv_group;
 pub mod conv_group_state;
@@ -24,6 +25,7 @@ pub mod user_pack;
 pub mod noapi_pack;
 pub mod osint_pack;
 pub mod resi_hp_pack;
+pub mod soc_vs;
 pub mod sound_pack;
 pub mod werewolf;
 
@@ -52,6 +54,15 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     }
     // .cekexif metadata media lokal.
     if exif_pack::run(ctx).await? {
+        return Ok(true);
+    }
+    // .wastalk/.menfess/.anime/.crypto/.hotnews (sebelum conv_*:
+    // menimpa alias .anime gaya gambar & .menfess confess lama).
+    if five_pack::run(ctx).await? {
+        return Ok(true);
+    }
+    // .vs/.vssoc perbandingan SoC.
+    if soc_vs::run(ctx).await? {
         return Ok(true);
     }
     // .cekresi/.hp (+.spekhp lebih lengkap dari conv_tools lama).

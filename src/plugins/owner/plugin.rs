@@ -1,5 +1,5 @@
 use crate::lib::handle::Ctx;
-use crate::plugins::owner::{list_plugin_files, relative_plugin_path};
+use crate::plugins::owner::{embedded_plugins, plugin_dir};
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     let Some(sub) = ctx.args.first().map(|s| s.to_lowercase()) else {
@@ -7,15 +7,17 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
             .reply("Usage:\n.plugin list\n.plugin get <nomor>\n.plugin del <nomor>\n.plugin reload")
             .await;
     };
-    let plugins = list_plugin_files();
+    // Dari manifest embedded build.rs, bukan disk: container runtime
+    // hanya berisi binary tanpa folder src/.
+    let plugins = embedded_plugins();
     match sub.as_str() {
         "list" => {
             if plugins.is_empty() {
                 return ctx.reply("❌ Tidak ada plugin!").await;
             }
-            let mut text = "📜 Daftar plugin:\n".to_string();
-            for (i, p) in plugins.iter().enumerate() {
-                text += &format!("{}. {}\n", i + 1, relative_plugin_path(p));
+            let mut text = format!("📜 Daftar plugin ({} file):\n", plugins.len());
+            for (i, (path, _)) in plugins.iter().enumerate() {
+                text += &format!("{}. {}\n", i + 1, path);
             }
             ctx.reply(text).await
         }
@@ -32,11 +34,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                     ))
                     .await;
             }
-            let selected = &plugins[nomor - 1];
-            let Ok(content) = std::fs::read_to_string(selected) else {
-                return ctx.reply("❌ File plugin tidak ditemukan!").await;
-            };
-            let rel = relative_plugin_path(selected);
+            let (rel, content) = plugins[nomor - 1];
             // JS: sendRichCodeMessage; Rust: teks terformat setara.
             let body: String = content.chars().take(4000).collect();
             let suffix = if content.chars().count() > 4000 {
@@ -45,8 +43,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                 ""
             };
             ctx.reply(format!(
-                "📄 {rel}\n\n```rust\n{body}{suffix}\n```\n📁 Path: {} | 📦 Size: {:.2} KB",
-                selected.display(),
+                "📄 {rel}\n\n```rust\n{body}{suffix}\n```\n📁 Path: src/plugins/{rel} | 📦 Size: {:.2} KB",
                 content.len() as f64 / 1024.0
             ))
             .await
@@ -59,15 +56,29 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
             if nomor < 1 || nomor > plugins.len() {
                 return ctx.reply("❌ Nomor plugin tidak valid!").await;
             }
-            let selected = plugins[nomor - 1].clone();
-            let rel = relative_plugin_path(&selected);
-            let _ = std::fs::remove_file(&selected);
-            if let Some(parent) = selected.parent() {
-                if std::fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false) {
-                    let _ = std::fs::remove_dir(parent);
+            let (rel, _) = plugins[nomor - 1];
+            // Hapus dari disk bila sumbernya memang ada (development).
+            // Di container runtime tidak ada src/, dan plugin tetap
+            // terkompilasi di binary sampai rebuild + redeploy.
+            let path = plugin_dir().join(rel);
+            if path.exists() {
+                let _ = std::fs::remove_file(&path);
+                if let Some(parent) = path.parent() {
+                    if std::fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false)
+                    {
+                        let _ = std::fs::remove_dir(parent);
+                    }
                 }
+                ctx.reply(format!(
+                    "✅ File plugin '{rel}' dihapus dari disk.\n📌 Plugin Rust terkompilasi — perubahan berlaku setelah rebuild + redeploy."
+                ))
+                .await
+            } else {
+                ctx.reply(format!(
+                    "⚠️ Plugin '{rel}' terkompilasi di binary dan sumbernya tidak ada di disk runtime, jadi tidak bisa dihapus dari sini.\nHapus file src/plugins/{rel} dari repo lalu rebuild + redeploy."
+                ))
+                .await
             }
-            ctx.reply(format!("✅ Plugin '{rel}' berhasil dihapus!")).await
         }
         "reload" => {
             // Plugin Rust terkompilasi; tidak ada cache runtime untuk dibersihkan.

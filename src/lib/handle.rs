@@ -138,7 +138,7 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     let needs_meta = matches!(
         command.as_str(),
         "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete"
-            | "kudeta" | "antikudeta"
+            | "kudeta" | "antikudeta" | "cekgroup" | "infogrup" | "groupinfo"
             | "hidetag" | "tagall" | "siapa" | "top" | "top5" | "toplist" | "tod" | "spin"
             | "putarbotol" | "todgame" | "sulap" | "magic" | "magictrick"
             | "werewolf" | "ww" | "wwstart" | "wwend"

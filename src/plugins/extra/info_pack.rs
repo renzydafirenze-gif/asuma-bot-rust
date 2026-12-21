@@ -2614,13 +2614,34 @@ async fn lirik(ctx: &Ctx) -> anyhow::Result<()> {
     .await
 }
 
-/// Ekstrak URL gambar pin dari halaman pencarian Pinterest:
-/// URL i.pinimg.com ukuran 736x (cukup besar, tidak seberat
-/// originals), didedupe, hanya file gambar bersih.
+/// Peringkat ukuran gambar Pinterest (kecil = lebih disukai).
+/// Ukuran mungil (236x ke bawah) tidak dipakai sama sekali.
+fn pin_size_rank(size: &str) -> Option<u8> {
+    match size {
+        "originals" => Some(0),
+        "736x" => Some(1),
+        "564x" => Some(2),
+        "474x" => Some(3),
+        _ => None,
+    }
+}
+
+/// Ekstrak URL gambar pin dari halaman pencarian Pinterest.
+/// Semua ukuran i.pinimg.com dikenali; gambar yang sama (path
+/// sama, ukuran beda) didedupe dan diambil ukuran terbaiknya
+/// (originals > 736x > 564x > 474x), urutan kemunculan pertama
+/// dipertahankan.
 fn extract_pin_images(html: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for part in html.split("https://i.pinimg.com/736x/").skip(1) {
-        let path: String = part
+    // (path, rank terbaik, url terbaik) sesuai urutan pertama muncul.
+    let mut found: Vec<(String, u8, String)> = Vec::new();
+    for part in html.split("https://i.pinimg.com/").skip(1) {
+        let Some((size, rest)) = part.split_once('/') else {
+            continue;
+        };
+        let Some(rank) = pin_size_rank(size) else {
+            continue;
+        };
+        let path: String = rest
             .chars()
             .take_while(|c| c.is_ascii_alphanumeric() || "/._-".contains(*c))
             .collect();
@@ -2632,26 +2653,81 @@ fn extract_pin_images(html: &str) -> Vec<String> {
         {
             continue;
         }
-        let url = format!("https://i.pinimg.com/736x/{path}");
-        if !out.contains(&url) {
-            out.push(url);
+        let url = format!("https://i.pinimg.com/{size}/{path}");
+        match found.iter_mut().find(|(p, _, _)| *p == path) {
+            Some(entry) => {
+                if rank < entry.1 {
+                    entry.1 = rank;
+                    entry.2 = url;
+                }
+            }
+            None => found.push((path, rank, url)),
         }
-        if out.len() >= 60 {
+        if found.len() >= 60 {
             break;
         }
     }
-    out
+    found.into_iter().map(|(_, _, url)| url).collect()
 }
 
-/// `.pin2 <query>` (alias pin/pinterest): satu gambar acak dari
-/// halaman pencarian Pinterest (scrape HTML; UA mobile supaya
+/// Parse argumen `.pin <query> [jumlah]`: angka 1-10 di akhir
+/// jadi jumlah gambar album (default 10); angka lain (mis.
+/// tahun) tetap bagian query.
+fn parse_pin_args(text: &str) -> (String, usize) {
+    let text = text.trim();
+    if let Some((head, tail)) = text.rsplit_once(char::is_whitespace) {
+        if let Ok(n) = tail.trim().parse::<usize>() {
+            if (1..=10).contains(&n) && !head.trim().is_empty() {
+                return (head.trim().to_owned(), n);
+            }
+        }
+    }
+    (text.to_owned(), 10)
+}
+
+/// Unduh satu gambar Pinterest (maks 8 MiB). Bila versi
+/// originals gagal/kegedean, coba turun ke 736x.
+async fn download_pin_image(url: &str) -> Option<Vec<u8>> {
+    async fn fetch(url: &str) -> Option<Vec<u8>> {
+        let client = http_client().ok()?;
+        let resp = client.get(url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        if resp.content_length().is_some_and(|n| n > 8 * 1024 * 1024) {
+            return None;
+        }
+        let bytes = resp.bytes().await.ok()?;
+        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        Some(bytes.to_vec())
+    }
+    if let Some(bytes) = fetch(url).await {
+        return Some(bytes);
+    }
+    if url.contains("/originals/") {
+        return fetch(&url.replace("/originals/", "/736x/")).await;
+    }
+    None
+}
+
+/// `.pin <query> [jumlah]` (alias pinterest): album sampai 10
+/// gambar Pinterest. `.pin2 <query>` (alias pinterest2): satu
+/// gambar acak. Scrape HTML pencarian (UA mobile supaya
 /// Pinterest mengirim SSR berisi URL gambar).
 async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
-    let query = ctx.text.trim().to_owned();
+    let single = matches!(ctx.command.as_str(), "pin2" | "pinterest2");
+    let (query, count) = if single {
+        (ctx.text.trim().to_owned(), 1)
+    } else {
+        parse_pin_args(&ctx.text)
+    };
     if query.is_empty() {
         return ctx
             .reply(format!(
-                "❌ Masukkan kata kunci pencarian.\n\nContoh: `{}pin2 kucing`",
+                "❌ Masukkan kata kunci pencarian.\n\nContoh: `{}pin kucing` (album) atau `{}pin2 kucing` (satu gambar)",
+                pfx(ctx),
                 pfx(ctx)
             ))
             .await;
@@ -2678,16 +2754,56 @@ async fn pin(ctx: &Ctx) -> anyhow::Result<()> {
             ))
             .await;
     }
-    let idx = Rng::seeded().below(results.len());
-    let image_url = &results[idx];
+    if single {
+        let idx = Rng::seeded().below(results.len());
+        let image_url = &results[idx];
+        let caption = format!(
+            "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*\n> Sumber: Pinterest\n\n> 🔁 Gambar lain: `{}pin2 {query}`",
+            pfx(ctx)
+        );
+        if send_image_url(ctx, image_url, &caption).await {
+            return Ok(());
+        }
+        return ctx.reply(format!("{caption}\n\n🔗 {image_url}")).await;
+    }
+    // Album: gambar teratas sesuai urutan hasil, unduh paralel,
+    // yang gagal dilewati, urutan dipertahankan.
+    let chosen: Vec<String> = results.into_iter().take(count).collect();
+    let mut set = tokio::task::JoinSet::new();
+    for (i, image_url) in chosen.iter().enumerate() {
+        let image_url = image_url.clone();
+        set.spawn(async move { (i, download_pin_image(&image_url).await) });
+    }
+    let mut slots: Vec<Option<Vec<u8>>> = (0..chosen.len()).map(|_| None).collect();
+    while let Some(joined) = set.join_next().await {
+        if let Ok((i, bytes)) = joined {
+            slots[i] = bytes;
+        }
+    }
+    let items: Vec<crate::lib::setup::AlbumItem> = slots
+        .into_iter()
+        .flatten()
+        .map(crate::lib::setup::AlbumItem::Image)
+        .collect();
+    if items.is_empty() {
+        let links = chosen
+            .iter()
+            .map(|u| format!("🔗 {u}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        return ctx
+            .reply(format!(
+                "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*\n> Sumber: Pinterest\n\n{links}"
+            ))
+            .await;
+    }
     let caption = format!(
-        "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*\n\n> 🔁 Gambar lain: `{}pin2 {query}`",
+        "📸 *PINTEREST SEARCH*\n\n> Pencarian: *{query}*\n> Jumlah: {} gambar\n> Sumber: Pinterest\n\n> 🔁 Satu gambar acak: `{}pin2 {query}`",
+        items.len(),
         pfx(ctx)
     );
-    if send_image_url(ctx, image_url, &caption).await {
-        return Ok(());
-    }
-    ctx.reply(format!("{caption}\n\n🔗 {image_url}")).await
+    // send_album menangani <2 item sebagai kiriman tunggal.
+    crate::lib::setup::send_album(&ctx.m.client, &ctx.m.chat, items, Some(&caption)).await
 }
 
 struct BaInfo {
@@ -3024,6 +3140,38 @@ mod tests {
             extract_pin_images(pin_html),
             vec!["https://i.pinimg.com/736x/6c/33/b4/abc.jpg".to_owned()]
         );
+    }
+
+    #[test]
+    fn pin_dedupe_best_size_and_count_parse() {
+        // Gambar sama dalam banyak ukuran: ambil yang terbaik,
+        // urutan kemunculan pertama dipertahankan, 236x dibuang.
+        let html = concat!(
+            r#"{"a":"https://i.pinimg.com/236x/aa/bb/cc/satu.jpg","#,
+            r#""b":"https://i.pinimg.com/474x/aa/bb/cc/satu.jpg","#,
+            r#""c":"https://i.pinimg.com/736x/dd/ee/ff/dua.png","#,
+            r#""d":"https://i.pinimg.com/originals/aa/bb/cc/satu.jpg","#,
+            r#""e":"https://i.pinimg.com/564x/dd/ee/ff/dua.png","#,
+            r#""f":"https://i.pinimg.com/736x/gg/hh/ii/tiga.webp","#,
+            r#""g":"https://i.pinimg.com/736x/gg/hh/ii/bukan-gambar.mp4"}"#,
+        );
+        assert_eq!(
+            extract_pin_images(html),
+            vec![
+                "https://i.pinimg.com/originals/aa/bb/cc/satu.jpg".to_owned(),
+                "https://i.pinimg.com/736x/dd/ee/ff/dua.png".to_owned(),
+                "https://i.pinimg.com/736x/gg/hh/ii/tiga.webp".to_owned(),
+            ]
+        );
+
+        assert_eq!(parse_pin_args("kucing"), ("kucing".to_owned(), 10));
+        assert_eq!(parse_pin_args("kucing lucu 5"), ("kucing lucu".to_owned(), 5));
+        assert_eq!(parse_pin_args("anime 10"), ("anime".to_owned(), 10));
+        assert_eq!(parse_pin_args("anime 1"), ("anime".to_owned(), 1));
+        // Angka di luar 1-10 tetap bagian query (mis. tahun).
+        assert_eq!(parse_pin_args("anime 2024"), ("anime 2024".to_owned(), 10));
+        assert_eq!(parse_pin_args("anime 0"), ("anime 0".to_owned(), 10));
+        assert_eq!(parse_pin_args("5"), ("5".to_owned(), 10));
     }
 
     #[test]

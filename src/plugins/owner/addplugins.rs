@@ -1,30 +1,25 @@
-use std::path::{Path, PathBuf};
-
 use crate::lib::handle::Ctx;
-use crate::plugins::owner::{list_plugin_files, plugin_dir, relative_plugin_path};
+use crate::plugins::owner::{
+    embedded_plugins, find_embedded_plugin, plugin_dir, relative_plugin_path,
+};
 
-fn find_plugin(query: &str) -> Option<PathBuf> {
-    let direct = plugin_dir().join(query);
-    if direct.exists() {
-        return Some(direct);
-    }
-    list_plugin_files().into_iter().find(|p| {
-        relative_plugin_path(p) == query
-            || p.file_name().map(|n| n.to_string_lossy() == query).unwrap_or(false)
-            || p.file_stem().map(|n| n.to_string_lossy() == query).unwrap_or(false)
-    })
-}
+/// Catatan jujur untuk add/del: plugin Rust terkompilasi ke binary,
+/// perubahan runtime tidak aktif tanpa rebuild + redeploy.
+const REBUILD_NOTE: &str =
+    "📌 Plugin Rust terkompilasi ke binary — perubahan baru aktif setelah rebuild + redeploy.";
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     match ctx.command.as_str() {
         "listplugin" | "listp" | "listplugins" => {
-            let plugins = list_plugin_files();
+            // Dari manifest embedded build.rs, bukan disk: container
+            // runtime hanya berisi binary tanpa folder src/.
+            let plugins = embedded_plugins();
             if plugins.is_empty() {
                 return ctx.reply("❌ Tidak ada file plugin").await;
             }
             let mut text = format!("📜 *DAFTAR PLUGIN*\n📦 Total: {} file\n\n", plugins.len());
-            for (i, p) in plugins.iter().enumerate() {
-                text += &format!("{}. {}\n", i + 1, relative_plugin_path(p));
+            for (i, (path, _)) in plugins.iter().enumerate() {
+                text += &format!("{}. {}\n", i + 1, path);
             }
             ctx.reply(text).await
         }
@@ -34,11 +29,9 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                     .reply("❌ Masukkan nama/path plugin!\nContoh: .getp general/ping.rs")
                     .await;
             };
-            let Some(path) = find_plugin(query) else {
+            let Some((rel, content)) = find_embedded_plugin(query) else {
                 return ctx.reply(format!("❌ Plugin '{query}' tidak ditemukan!")).await;
             };
-            let content = std::fs::read_to_string(&path).unwrap_or_default();
-            let rel = relative_plugin_path(&path);
             let body: String = content.chars().take(4000).collect();
             let suffix = if content.chars().count() > 4000 {
                 "\n\n... (file terlalu panjang, terpotong)"
@@ -54,17 +47,31 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                     .reply("❌ Masukkan nama/path plugin!\nContoh: .delp general/ping.rs")
                     .await;
             };
-            let Some(path) = find_plugin(query) else {
+            let Some((rel, _)) = find_embedded_plugin(query) else {
                 return ctx.reply(format!("❌ Plugin '{query}' tidak ditemukan!")).await;
             };
-            let rel = relative_plugin_path(&path);
-            let _ = std::fs::remove_file(&path);
-            if let Some(parent) = path.parent() {
-                if std::fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false) {
-                    let _ = std::fs::remove_dir(parent);
+            // Hapus dari disk bila sumbernya memang ada (development).
+            // Di container runtime tidak ada src/, dan plugin tetap
+            // terkompilasi di binary sampai rebuild + redeploy.
+            let path = plugin_dir().join(rel);
+            if path.exists() {
+                let _ = std::fs::remove_file(&path);
+                if let Some(parent) = path.parent() {
+                    if std::fs::read_dir(parent).map(|mut d| d.next().is_none()).unwrap_or(false)
+                    {
+                        let _ = std::fs::remove_dir(parent);
+                    }
                 }
+                ctx.reply(format!(
+                    "✅ File plugin *{rel}* dihapus dari disk.\n{REBUILD_NOTE}"
+                ))
+                .await
+            } else {
+                ctx.reply(format!(
+                    "⚠️ Plugin *{rel}* terkompilasi di binary dan sumbernya tidak ada di disk runtime, jadi tidak bisa dihapus dari sini.\nHapus file src/plugins/{rel} dari repo lalu rebuild + redeploy."
+                ))
+                .await
             }
-            ctx.reply(format!("✅ Plugin *{rel}* berhasil dihapus!")).await
         }
         _ => {
             // addp/addplugin/saveplugin/svp/sp: reply pesan berisi kode.
@@ -91,23 +98,29 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
             if path.extension().is_none() {
                 path.set_extension("rs");
             }
-            if path.exists() {
+            let rel_path = relative_plugin_path(&path);
+            if path.exists() || find_embedded_plugin(&rel_path).is_some() {
                 return ctx
-                    .reply(format!("❌ Plugin '{}' sudah ada!", relative_plugin_path(&path)))
+                    .reply(format!("❌ Plugin '{rel_path}' sudah ada!"))
                     .await;
             }
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            std::fs::write(&path, code)?;
-            ctx.reply(format!(
-                "✅ Berhasil menambah plugin *{}*\n📌 Plugin Rust perlu didaftarkan di mod.rs + rebuild agar aktif.",
-                relative_plugin_path(&path)
-            ))
-            .await
+            match std::fs::write(&path, code) {
+                Ok(()) => {
+                    ctx.reply(format!(
+                        "✅ Plugin *{rel_path}* tersimpan ke disk, tapi BELUM aktif.\n📌 Daftarkan di mod.rs lalu rebuild + redeploy agar aktif (binary terkompilasi)."
+                    ))
+                    .await
+                }
+                Err(e) => {
+                    ctx.reply(format!(
+                        "❌ Gagal menyimpan plugin *{rel_path}* ke disk: {e}\n{REBUILD_NOTE}"
+                    ))
+                    .await
+                }
+            }
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: &Path) {}
