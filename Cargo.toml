@@ -29,6 +29,9 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # .cekexif: parse EXIF gambar lokal + sha256 dokumen.
 kamadak-exif = "0.6"
 sha2 = "0.11"
+# .cekdoc: inflate entri ZIP/DOCX/XLSX/PPTX/APK lokal.
+# Sudah ada di Cargo.lock sebagai dependensi transitif.
+flate2 = "1"
 
 [profile.release]
 # LTO/codegen-units=1 membuat rustc OOM pada waproto di mesin kecil.

@@ -122,6 +122,49 @@ pub fn extract_body(msg: &wa::Message) -> String {
     String::new()
 }
 
+/// Kosongkan mentioned_jid/group_mentions di semua carrier
+/// context_info umum pada salinan pesan quote, termasuk wrapper
+/// ephemeral/view-once/document-with-caption satu lapis.
+fn strip_context_mentions(msg: &mut wa::Message) {
+    macro_rules! clear {
+        ($field:ident) => {
+            if let Some(m) = msg.$field.as_option_mut() {
+                if let Some(ci) = m.context_info.as_option_mut() {
+                    ci.mentioned_jid.clear();
+                    ci.group_mentions.clear();
+                }
+            }
+        };
+    }
+    clear!(extended_text_message);
+    clear!(image_message);
+    clear!(video_message);
+    clear!(audio_message);
+    clear!(document_message);
+    clear!(sticker_message);
+    clear!(buttons_message);
+    clear!(list_message);
+    clear!(template_message);
+    clear!(interactive_message);
+    macro_rules! recurse {
+        ($field:ident) => {
+            if let Some(w) = msg.$field.as_option_mut() {
+                if let Some(inner) = w.message.as_option_mut() {
+                    strip_context_mentions(inner);
+                }
+            }
+        };
+    }
+    recurse!(ephemeral_message);
+    recurse!(view_once_message);
+    recurse!(view_once_message_v2);
+    recurse!(view_once_message_v2_extension);
+    recurse!(document_with_caption_message);
+    recurse!(edited_message);
+    recurse!(device_sent_message);
+    recurse!(associated_child_message);
+}
+
 impl Msg {
     pub fn from_context(ctx: MessageContext) -> Self {
         let info = &ctx.info;
@@ -178,9 +221,29 @@ impl Msg {
         }
     }
 
-    /// m.reply di JS: balas teks dengan quote.
+    /// ContextInfo quote yang dibersihkan dari mention: reply bot
+    /// tidak boleh mewarisi mentioned_jid/group_mentions pesan asli
+    /// (mis. perintah yang dikirim dengan @all / mention banyak
+    /// orang) — itu yang membuat balasan bot terasa men-tag semua
+    /// member grup. Library sudah membersihkan salinan quote-nya;
+    /// ini pagar kedua di sisi kita, termasuk carrier bersarang
+    /// yang umum.
+    pub fn quote_context(&self) -> wa::ContextInfo {
+        let mut context = self.ctx.build_quote_context();
+        context.mentioned_jid.clear();
+        context.group_mentions.clear();
+        if let Some(quoted) = context.quoted_message.as_option_mut() {
+            strip_context_mentions(quoted);
+        }
+        context
+    }
+
+    /// m.reply di JS: balas teks dengan quote, tanpa mention siapa pun.
     pub async fn reply(&self, text: impl Into<String>) -> anyhow::Result<()> {
-        self.ctx.reply_quoting(text.into()).await?;
+        let context = self.quote_context();
+        self.ctx
+            .send_message(wa::Message::text_with_context(text.into(), context))
+            .await?;
         Ok(())
     }
 
@@ -212,6 +275,26 @@ mod tests {
         let mut msg = wa::Message::default();
         msg.interactive_response_message = MessageField::some(resp);
         assert_eq!(extract_body(&msg), ".ping");
+    }
+
+    #[test]
+    fn strip_mentions_dari_salinan_quote() {
+        // Pesan asli dengan mention banyak orang (mis. @all) tidak
+        // boleh mewariskan mention ke balasan bot.
+        let mut ci = wa::ContextInfo::default();
+        ci.mentioned_jid = vec![
+            "628111111111@s.whatsapp.net".to_string(),
+            "628222222222@s.whatsapp.net".to_string(),
+        ];
+        let mut ext = wa::message::ExtendedTextMessage::default();
+        ext.text = Some(".daily @semua".to_string());
+        ext.context_info = MessageField::some(ci);
+        let mut msg = wa::Message::default();
+        msg.extended_text_message = MessageField::some(ext);
+        strip_context_mentions(&mut msg);
+        let ci = msg.context_info().expect("context_info");
+        assert!(ci.mentioned_jid.is_empty());
+        assert!(ci.group_mentions.is_empty());
     }
 
     #[test]

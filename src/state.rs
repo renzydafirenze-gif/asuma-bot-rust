@@ -17,7 +17,7 @@ pub type CloneRegistry = Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>
 
 /// Pengaturan per grup (antilink/welcome/antidelete), disimpan di
 /// database/group_settings.json.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct GroupSettings {
     #[serde(default)]
     pub antilink: bool,
@@ -25,6 +25,34 @@ pub struct GroupSettings {
     pub welcome: bool,
     #[serde(default)]
     pub antidelete: bool,
+    /// Welcome/goodbye pakai foto profil grup sebagai gambar
+    /// (caption = teks welcome). Default ON (permintaan Renzy
+    /// 2026-12-21); `.welcomeimg off` untuk teks saja. JSON lama
+    /// tanpa field ini terbaca ON.
+    #[serde(default = "default_true")]
+    pub welcome_img: bool,
+    /// Mode admin-only per grup (`.adminonly on`): perintah dari
+    /// member non-admin di grup ini diabaikan diam-diam, hanya
+    /// admin grup + owner yang bisa memakai bot. Default OFF;
+    /// JSON lama tanpa field ini terbaca OFF.
+    #[serde(default)]
+    pub admin_only: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for GroupSettings {
+    fn default() -> Self {
+        Self {
+            antilink: false,
+            welcome: false,
+            antidelete: false,
+            welcome_img: true,
+            admin_only: false,
+        }
+    }
 }
 
 /// Status AFK satu pengguna.
@@ -454,5 +482,38 @@ mod tests {
         let state2 = state_in(&dir);
         assert!(state2.peek_cached_message("123456789012345@lid", "XYZ789").is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn welcome_img_default_on_dan_json_lama() {
+        // Grup baru: gambar welcome ON secara default.
+        assert!(GroupSettings::default().welcome_img);
+        // JSON lama tanpa field welcome_img terbaca ON.
+        let lama: GroupSettings =
+            serde_json::from_str(r#"{"antilink":true,"welcome":true}"#).unwrap();
+        assert!(lama.welcome_img);
+        assert!(lama.welcome);
+        // Toggle off tersimpan dan terbaca lagi.
+        let off: GroupSettings =
+            serde_json::from_str(r#"{"welcome":true,"welcome_img":false}"#).unwrap();
+        assert!(!off.welcome_img);
+        let json = serde_json::to_string(&off).unwrap();
+        let balik: GroupSettings = serde_json::from_str(&json).unwrap();
+        assert!(!balik.welcome_img);
+    }
+
+    #[test]
+    fn admin_only_default_off_dan_json_lama() {
+        // Grup baru + JSON lama tanpa field: admin-only OFF.
+        assert!(!GroupSettings::default().admin_only);
+        let lama: GroupSettings =
+            serde_json::from_str(r#"{"antilink":true,"welcome":true}"#).unwrap();
+        assert!(!lama.admin_only);
+        // Toggle on tersimpan dan terbaca lagi.
+        let on: GroupSettings = serde_json::from_str(r#"{"admin_only":true}"#).unwrap();
+        assert!(on.admin_only);
+        let json = serde_json::to_string(&on).unwrap();
+        let balik: GroupSettings = serde_json::from_str(&json).unwrap();
+        assert!(balik.admin_only);
     }
 }

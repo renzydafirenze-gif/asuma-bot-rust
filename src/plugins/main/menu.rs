@@ -69,6 +69,7 @@ const TOOLS: &[Row] = &[
     (".kbbi", ".kbbi <kata>", "Arti kata di KBBI (alias: .arti)"),
     (".ocr", ".ocr", "Reply gambar, baca teksnya (alias: .totext)"),
     (".cekexif", ".cekexif", "Reply media, cek metadata EXIF/GPS (alias: .exif .metadata)"),
+    (".cekdoc", ".cekdoc", "Reply dokumen, cek isi PDF/DOCX/ZIP/APK + ekstensi vs tipe asli (alias: .cekdokumen .docinfo)"),
     (".hitungumur", ".hitungumur <tgl-lahir>", "Hitung umur, zodiak, shio, weton"),
     (".afk", ".afk <alasan>", "Tandai diri sedang AFK"),
     (".remind", ".remind <menit> <teks>", "Pengingat dalam sekian menit"),
@@ -79,6 +80,7 @@ const TOOLS: &[Row] = &[
     (".crypto", ".crypto <simbol>", "Harga crypto CoinGecko (alias: .kripto, top)"),
     (".hotnews", ".hotnews", "Headline berita Indonesia terkini"),
     (".vs", ".vs <soc1> vs <soc2>", "Banding skor SoC + kesimpulan (alias: .vssoc)"),
+    (".mcs", ".mcs [bedrock] <host>[:port]", "Status server Minecraft: player, MOTD, versi (alias: .mcserver .cekserver)"),
 ];
 
 const GROUP: &[Row] = &[
@@ -89,15 +91,21 @@ const GROUP: &[Row] = &[
     ),
     (".antilink", ".antilink on/off", "Hapus link grup dari non-admin"),
     (".welcome", ".welcome on/off", "Sambutan anggota masuk/keluar"),
+    (".welcomeimg", ".welcomeimg on/off", "Sambutan pakai foto profil grup (default on)"),
+    (".setwelcome", ".setwelcome <teks>", "Set teks welcome, placeholder {user} {group} (admin)"),
+    (".setgoodbye", ".setgoodbye <teks>", "Set teks goodbye (admin)"),
     (".antidelete", ".antidelete on/off", "Posting ulang pesan yang dihapus"),
+    (".adminonly", ".adminonly on/off", "Hanya admin yang bisa pakai bot di grup ini (admin, alias: .onlyadmin .adminsaja)"),
     (".kick", ".kick @user", "Keluarkan anggota (admin)"),
+    (".del", ".del (reply pesan)", "Hapus pesan yang di-reply untuk semua orang (admin, alias: .delete .hapuspesan)"),
     (".promote", ".promote @user", "Jadikan admin (admin)"),
     (".demote", ".demote @user", "Turunkan admin (admin)"),
-    (".add", ".add <nomor>", "Tambah anggota (admin)"),
+    (".add", ".add <nomor...>", "Tambah anggota, bisa banyak nomor 08../628.. sekaligus (admin)"),
     (".kudeta", ".kudeta", "Turunkan semua admin kecuali bot (admin/owner)"),
     (".antikudeta", ".antikudeta on/off/log", "Penjaga admin: pelaku unadmin diturunkan, korban dinaikkan lagi (admin/owner)"),
     (".menfess", ".menfess <pesan>", "Pesan anonim di grup (dari DM: .menfess <link grup> <pesan>)"),
     (".cekgroup", ".cekgroup [link grup]", "Info grup + pembuatnya masih di grup/sudah out (alias: .infogrup .groupinfo)"),
+    (".outgroup", ".outgroup", "Bot keluar grup, perlu konfirmasi 60 detik (admin/owner, alias: .leftgroup .leavegroup .keluargrup)"),
 ];
 
 
@@ -180,6 +188,7 @@ const OWNER: &[Row] = &[
     (".ban", ".ban @user [alasan]", "Ban pengguna (perintahnya diabaikan)"),
     (".unban", ".unban @user", "Cabut ban pengguna"),
     (".listban", ".listban", "Daftar pengguna terbanned (alias: .banlist)"),
+    (".listgrup", ".listgrup", "Daftar grup yang diikuti bot (alias: .listgroup .cekgrupbot)"),
 ];
 
 const OWNER_PLUGIN: &[Row] = &[
@@ -215,7 +224,7 @@ const OSINT: &[Row] = &[
     (".robloxstalk", ".robloxstalk <nama>", "Profil Roblox publik"),
     (".ffstalk", ".ffstalk <id>", "Nickname Free Fire"),
     (".genshinstalk", ".genshinstalk <uid>", "Showcase Genshin publik"),
-    (".wastalk", ".wastalk <nomor>", "Profil WhatsApp publik sekali cek (alias: .cekwa)"),
+    (".wastalk", ".wastalk <nomor/@tag/reply>", "Profil WhatsApp publik sekali cek (alias: .cekwa)"),
 ];
 
 const OWNER_JADIBOT: &[Row] = &[
@@ -429,7 +438,7 @@ async fn menu_image(ctx: &Ctx) -> Option<wa::message::ImageMessage> {
 
 /// Kirim teks menu sebagai reply quote, tanpa mention/tag siapa pun.
 async fn send_menu_text(ctx: &Ctx, text: String) -> anyhow::Result<()> {
-    let context = ctx.m.ctx.build_quote_context();
+    let context = ctx.m.quote_context();
     let mut ext = wa::message::ExtendedTextMessage::default();
     ext.text = Some(text);
     ext.context_info = MessageField::some(context);
@@ -514,7 +523,7 @@ fn menu_message(
     interactive.header = MessageField::some(header);
     interactive.body = MessageField::some(body);
     interactive.footer = MessageField::some(footer);
-    interactive.context_info = MessageField::some(ctx.m.ctx.build_quote_context());
+    interactive.context_info = MessageField::some(ctx.m.quote_context());
     interactive.interactive_message =
         Some(im::InteractiveMessage::NativeFlowMessage(Box::new(native_flow)));
 

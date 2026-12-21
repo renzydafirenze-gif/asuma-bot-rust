@@ -16,7 +16,15 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     // Kirim PONG dulu (quote pesan perintah), ukur roundtrip kirimnya
     // sebagai send latency, lalu edit jadi statistik lengkap.
     let send_start = Instant::now();
-    let sent = ctx.m.ctx.reply_quoting("🏓 *PONG!*").await;
+    // Quote bersih tanpa mention warisan (anti tag-all tidak sengaja).
+    let sent = ctx
+        .m
+        .ctx
+        .send_message(wa::Message::text_with_context(
+            "🏓 *PONG!*",
+            ctx.m.quote_context(),
+        ))
+        .await;
     let send_ms = send_start.elapsed().as_millis() as u64;
 
     let stats = collect(ctx, incoming_ms, send_ms).await;

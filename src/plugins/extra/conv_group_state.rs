@@ -158,9 +158,10 @@ pub struct GroupCfg {
     pub antilink_patterns: Vec<String>,
     /// Kata toxic tambahan (.addtoxic).
     pub toxic_words: Vec<String>,
-    /// Ambang warn antitoxic sebelum aksi.
+    /// Legacy: ambang warn antitoxic lama (sekarang hapus saja,
+    /// tanpa hitungan/kick). Dipertahankan agar JSON lama terbaca.
     pub antitoxic_max_warn: u32,
-    /// Hitungan pelanggaran toxic per JID.
+    /// Legacy: hitungan pelanggaran toxic lama, tidak dipakai lagi.
     pub toxic_warns: HashMap<String, u32>,
     pub anticustom_rules: Vec<AntiCustomRule>,
     /// Jeda antispam (detik antar pesan dianggap spam).
@@ -170,6 +171,11 @@ pub struct GroupCfg {
     pub welcome_on: bool,
     pub welcome_msg: Option<String>,
     pub goodbye_on: bool,
+    /// True bila admin pernah mengatur goodbye eksplisit
+    /// (.goodbye on/off atau .setgoodbye). Membedakan "belum
+    /// pernah diatur" (ikut toggle .welcome lama di guard) dari
+    /// "sengaja dimatikan".
+    pub goodbye_set: bool,
     pub goodbye_msg: Option<String>,
     pub intro: Option<String>,
     pub rules: Option<String>,
@@ -251,13 +257,14 @@ impl Default for GroupCfg {
             metode: HashMap::new(),
             antilink_patterns: Vec::new(),
             toxic_words: Vec::new(),
-            antitoxic_max_warn: default_max_warn(),
+            antitoxic_max_warn: 2,
             toxic_warns: HashMap::new(),
             anticustom_rules: Vec::new(),
             antispam_delay_secs: 2,
             welcome_on: false,
             welcome_msg: None,
             goodbye_on: false,
+            goodbye_set: false,
             goodbye_msg: None,
             intro: None,
             rules: None,

@@ -19,7 +19,7 @@
 //!   — cek cepat untuk gate dispatch.
 //! - `sticker_command(db_dir, &msg)` — hash sticker masuk ->
 //!   command shortcut (.addcmdsticker).
-//! - `welcome_text` / `goodbye_text` — teks custom untuk event
+//! - `welcome_cfg` — teks custom welcome/goodbye untuk event
 //!   grup (guard.rs) dengan placeholder {user}/{group}/dst.
 //! - `jadwal_due(db_dir, "HH:MM")` — grup yang jadwal buka/tutupnya
 //!   jatuh tempo menit ini (koordinator menjalankan set_announce).
@@ -433,7 +433,7 @@ fn toggle_spec(cmd: &str) -> Option<(&'static str, &'static str)> {
 fn supports_metode(name: &str) -> bool {
     matches!(
         name,
-        "antijudol" | "antilinkall" | "antilinkgc" | "antiphising" | "anticustom" | "antitoxic"
+        "antijudol" | "antilinkall" | "antilinkgc" | "antiphising" | "anticustom"
     )
 }
 
@@ -449,24 +449,12 @@ async fn toggle_cmd(ctx: &Ctx, name: &str, label: &str) -> anyhow::Result<()> {
     match name {
         "anticustom" => return anticustom_cmd(ctx).await,
         "antitoxic" if first == "warn" => {
-            let Some(n) = args.get(1).and_then(|s| s.parse::<u32>().ok()) else {
-                return ctx
-                    .reply(format!(
-                        "❌ Masukkan angka 1-10\n> Contoh: `{}antitoxic warn 5`",
-                        ctx.used_prefix
-                    ))
-                    .await;
-            };
-            if !(1..=10).contains(&n) {
-                return ctx.reply("❌ Angka harus 1-10.").await;
-            }
-            st::update(db_dir(ctx), |d| {
-                d.group_mut(&chat).antitoxic_max_warn = n;
-            });
+            // Aturan Renzy: hapus saja tiap kata toxic, tanpa kick.
             return ctx
-                .reply(format!(
-                    "✅ AntiToxic: member di-aksi setelah *{n}x* pelanggaran."
-                ))
+                .reply(
+                    "✅ AntiToxic: setiap pesan toxic dihapus + peringatan singkat. Tanpa kick."
+                        .to_string(),
+                )
                 .await;
         }
         "antispam" if matches!(first, "warning" | "kick" | "delete") => {
@@ -2133,17 +2121,21 @@ pub fn render_placeholders(
         .replace("@botname", bot_name)
 }
 
-const PLACEHOLDER_HELP: &str = "—–·「 📋 *PLACEHOLDER* 」\n   ✧ ◦ `{user}` - Nama member\n   ✧ ◦ `{number}` - Nomor member\n   ✧ ◦ `{group}` - Nama grup\n   ✧ ◦ `{desc}` - Deskripsi grup\n   ✧ ◦ `{count}` - Jumlah member\n   ✧ ◦ `{date}` - Tanggal (DD/MM/YYYY)\n   ✧ ◦ `{time}` - Waktu (HH:mm WIB)\n   ✧ ◦ `{day}` - Hari (Senin, Selasa, dll)\n   ✧ ◦ `{bot}` - Nama bot\n   ✧ ◦ `{prefix}` - Prefix bot";
-
 async fn setwelcome_cmd(ctx: &Ctx) -> anyhow::Result<()> {
     if !need_admin(ctx).await? {
         return Ok(());
     }
     let text = ctx.text.trim();
     if text.is_empty() {
+        // Simpel: tampilkan yang sekarang + contoh 1 baris.
+        let cfg = group_cfg(ctx);
+        let now = cfg
+            .welcome_msg
+            .as_deref()
+            .unwrap_or("👋 Selamat datang {user} di grup! (bawaan)");
         return ctx
             .reply(format!(
-                "📝 *SET WELCOME*\n\n{PLACEHOLDER_HELP}\n\n`Contoh:`\n`{}setwelcome Halo {{user}}! 👋 Selamat datang di {{group}}`",
+                "👋 *Welcome sekarang:*\n{now}\n\nGanti: `{}setwelcome Halo {{user}}, selamat datang di {{group}}!`\nPlaceholder: {{user}} {{group}} {{count}} {{desc}} {{date}} {{time}}",
                 ctx.used_prefix
             ))
             .await;
@@ -2157,7 +2149,7 @@ async fn setwelcome_cmd(ctx: &Ctx) -> anyhow::Result<()> {
     // Sinkronkan toggle welcome lama (guard.rs) agar event grup jalan.
     ctx.state.set_group_setting(&chat, |s| s.welcome = true);
     ctx.reply(format!(
-        "✅ Welcome berhasil di set menjadi *{text}*\nMau reset? ketik {}resetwelcome",
+        "✅ Welcome disimpan & aktif:\n{text}\nReset: {}resetwelcome",
         ctx.used_prefix
     ))
     .await
@@ -2169,9 +2161,14 @@ async fn setgoodbye_cmd(ctx: &Ctx) -> anyhow::Result<()> {
     }
     let text = ctx.text.trim();
     if text.is_empty() {
+        let cfg = group_cfg(ctx);
+        let now = cfg
+            .goodbye_msg
+            .as_deref()
+            .unwrap_or("👋 {user} telah meninggalkan grup. Sampai jumpa! (bawaan)");
         return ctx
             .reply(format!(
-                "📝 *SET GOODBYE*\n\n{PLACEHOLDER_HELP}\n\n`Contoh:`\n`{}setgoodbye Bye {{user}}! 👋 Sampai jumpa lagi`",
+                "👋 *Goodbye sekarang:*\n{now}\n\nGanti: `{}setgoodbye Sampai jumpa {{user}}!`\nPlaceholder: {{user}} {{group}} {{count}} {{desc}} {{date}} {{time}}",
                 ctx.used_prefix
             ))
             .await;
@@ -2181,9 +2178,10 @@ async fn setgoodbye_cmd(ctx: &Ctx) -> anyhow::Result<()> {
         let g = d.group_mut(&chat);
         g.goodbye_msg = Some(text.to_string());
         g.goodbye_on = true;
+        g.goodbye_set = true;
     });
     ctx.reply(format!(
-        "✅ Goodbye berhasil di set menjadi *{text}*\nMau reset? ketik {}resetgoodbye",
+        "✅ Goodbye disimpan & aktif:\n{text}\nReset: {}resetgoodbye",
         ctx.used_prefix
     ))
     .await
@@ -2211,7 +2209,9 @@ async fn goodbye_toggle_cmd(ctx: &Ctx) -> anyhow::Result<()> {
             .await;
     };
     st::update(db_dir(ctx), |d| {
-        d.group_mut(&chat).goodbye_on = value;
+        let g = d.group_mut(&chat);
+        g.goodbye_on = value;
+        g.goodbye_set = true;
     });
     ctx.reply(format!(
         "✅ 👋 Goodbye di grup ini sekarang *{}*.",
@@ -2673,7 +2673,8 @@ async fn hidetag_cmd(ctx: &Ctx) -> anyhow::Result<()> {
     } else {
         "📢 *PENTING!* Perhatian untuk semua anggota grup.".to_string()
     };
-    setup::send_text_mentions(ctx.client(), ctx.chat(), &text, mentions).await
+    // Perintah tag-all eksplisit (.ht/.totag/dll): mention tersembunyi.
+    setup::send_text_tagall(ctx.client(), ctx.chat(), &text, mentions).await
 }
 
 // ---------------------------------------------------------------------------
@@ -3390,10 +3391,124 @@ async fn openvo_cmd(ctx: &Ctx) -> anyhow::Result<()> {
 /// Kata toxic bawaan (subset umum; daftar custom per grup dari
 /// .addtoxic ditambahkan di atasnya).
 const DEFAULT_TOXIC: &[&str] = &[
-    "anjing", "bangsat", "kontol", "memek", "ngentot", "jancok", "jancuk",
-    "bajingan", "tolol", "goblok", "idiot", "bego", "kampret", "keparat",
-    "sialan", "brengsek", "perek", "lonte", "asu", "cok", "tai",
+    "anjing", "anjg", "bangsat", "kontol", "memek", "ngentot", "jancok",
+    "jancuk", "dancok", "bajingan", "tolol", "goblok", "blok", "idiot",
+    "bego", "kampret", "keparat", "sialan", "brengsek", "perek", "lonte",
+    "asu", "cok", "cuk", "tai", "babi", "monyet", "pepek", "pler",
+    "pantek", "kimak", "bangsad", "bgst", "kntl", "mmk",
 ];
+
+/// Normalisasi satu token untuk pencocokan toxic: huruf kecil,
+/// leetspeak umum (4nj1ng, k0ntol, b4ngs@t), dan huruf berulang
+/// diringkas (anjiiing -> anjing). Pemisah di dalam kata
+/// (a.n.j.i.n.g) dibuang oleh pemanggil lewat tokenisasi longgar.
+fn normalize_toxic_token(raw: &str) -> String {
+    let mut out = String::new();
+    for c in raw.chars() {
+        let c = match c.to_ascii_lowercase() {
+            '0' => 'o',
+            '1' | '!' => 'i',
+            '3' => 'e',
+            '4' | '@' => 'a',
+            '5' | '$' => 's',
+            '7' => 't',
+            other => other,
+        };
+        if c.is_alphanumeric() && out.chars().last() != Some(c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Token-token ternormalisasi dari teks. Selain token utuh,
+/// rangkaian token 1 huruf berurutan digabung (a n j i n g /
+/// a.n.j.i.n.g) supaya selipan pemisah tidak lolos.
+fn toxic_tokens(text: &str) -> Vec<String> {
+    let raw: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric() && !"@$!".contains(c))
+        // Simbol leet hanya berarti di tengah kata; di ujung itu
+        // tanda baca biasa ("BANGSAT!" bukan "bangsati").
+        .map(|t| t.trim_matches(|c| "@$!".contains(c)))
+        .filter(|t| !t.is_empty())
+        .map(normalize_toxic_token)
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut out = raw.clone();
+    let mut run = String::new();
+    for tok in &raw {
+        if tok.chars().count() == 1 {
+            run.push_str(tok);
+        } else {
+            if run.chars().count() >= 3 {
+                out.push(normalize_toxic_token(&run));
+            }
+            run.clear();
+        }
+    }
+    if run.chars().count() >= 3 {
+        out.push(normalize_toxic_token(&run));
+    }
+    out
+}
+
+/// True bila teks mengandung kata toxic bawaan atau custom.
+/// Pencocokan per token utuh (bukan substring) supaya kata sah
+/// yang mengandung potongan toxic (mis. "tahu", "masuk") aman.
+/// Kata custom multi-kata dicocokkan sebagai rangkaian token.
+pub fn toxic_hit(text: &str, custom: &[String]) -> bool {
+    let tokens = toxic_tokens(text);
+    if tokens.is_empty() {
+        return false;
+    }
+    let hit_word = |word: &str| {
+        let wt = toxic_tokens(word);
+        !wt.is_empty()
+            && wt.len() <= tokens.len()
+            && tokens.windows(wt.len()).any(|w| w == wt.as_slice())
+    };
+    DEFAULT_TOXIC.iter().any(|w| hit_word(w))
+        || custom.iter().any(|w| hit_word(w))
+}
+
+/// Teks peringatan antitoxic. Aturan Renzy: hapus saja tiap
+/// kata toxic + peringatan singkat, tanpa hitungan dan tanpa
+/// kick — berapa kali pun pelanggarannya.
+fn toxic_warn_text(who: &str, deleted: bool) -> String {
+    if deleted {
+        format!("⚠️ @{who} berkata kasar, pesanmu dihapus.")
+    } else {
+        format!(
+            "⚠️ @{who} berkata kasar.\n(Bot belum admin, pesan belum bisa dihapus.)"
+        )
+    }
+}
+
+/// True bila grup punya penegakan anti* aktif sehingga jalur pesan
+/// masuk wajib mengambil metadata grup (bot_admin/is_admin).
+/// Tanpa ini pesan toxic biasa (bukan command) tidak pernah
+/// terhapus karena bot_admin selalu false.
+pub fn enforcement_needs_meta(database_dir: &str, chat: &str) -> bool {
+    let cfg = st::read(database_dir).group(chat);
+    cfg.antitoxic
+        || cfg.antilinkall
+        || cfg.antilinkgc
+        || !cfg.antilink_patterns.is_empty()
+        || cfg.antijudol
+        || cfg.antiphising
+        || cfg.anticustom
+        || cfg.antispam
+        || cfg.antibot
+        || cfg.antimedia
+        || cfg.antidocument
+        || cfg.antisticker
+        || cfg.antiswgc
+        || cfg.antitagsw
+        || cfg.slowmode_on
+        || cfg.mute_gc
+        || cfg.banned
+        || !cfg.muted_members.is_empty()
+}
 
 const JUDOL_KEYWORDS: &[&str] = &[
     "slot gacor", "gacor", "maxwin", "scatter", "rtp slot", "judi online",
@@ -3505,25 +3620,26 @@ pub fn sticker_command(database_dir: &str, msg: &wa::Message) -> Option<String> 
     st::read(database_dir).sticker_cmds.get(&hash).cloned()
 }
 
-/// Teks welcome custom (None = pakai default guard.rs).
-pub fn welcome_text(database_dir: &str, chat: &str) -> Option<String> {
-    let cfg = st::read(database_dir).group(chat);
-    if cfg.welcome_on {
-        cfg.welcome_msg
-    } else {
-        None
-    }
+/// Konfigurasi welcome/goodbye satu grup untuk guard.rs
+/// (event member masuk/keluar).
+pub struct WelcomeCfg {
+    /// Template custom welcome (None = teks bawaan guard).
+    pub welcome_msg: Option<String>,
+    /// Template custom goodbye (None = teks bawaan guard).
+    pub goodbye_msg: Option<String>,
+    pub goodbye_on: bool,
+    /// Admin pernah mengatur goodbye eksplisit; bila false,
+    /// goodbye mengikuti toggle .welcome lama.
+    pub goodbye_set: bool,
 }
 
-/// Teks goodbye custom + status toggle-nya.
-pub fn goodbye_text(database_dir: &str, chat: &str) -> Option<String> {
+pub fn welcome_cfg(database_dir: &str, chat: &str) -> WelcomeCfg {
     let cfg = st::read(database_dir).group(chat);
-    if cfg.goodbye_on {
-        Some(cfg.goodbye_msg.unwrap_or_else(|| {
-            "👋 {user} telah meninggalkan grup. Sampai jumpa!".to_string()
-        }))
-    } else {
-        None
+    WelcomeCfg {
+        welcome_msg: if cfg.welcome_on { cfg.welcome_msg } else { None },
+        goodbye_msg: cfg.goodbye_msg,
+        goodbye_on: cfg.goodbye_on,
+        goodbye_set: cfg.goodbye_set,
     }
 }
 
@@ -3568,29 +3684,135 @@ pub fn reminders_due(
     out
 }
 
+/// Bentuk JID alternatif pengirim (PN bila pengirim LID dan
+/// pemetaannya diketahui dari metadata, atau sebaliknya).
+/// Di grup ber-addressing LID, revoke/kick dengan bentuk yang
+/// salah bisa ditolak server diam-diam.
+fn sender_jid_alt(ctx: &Ctx) -> Option<Jid> {
+    let user = ctx.m.sender.user.to_string();
+    if ctx.m.sender.server.is_lid_family() {
+        let pn = ctx
+            .lid_pn
+            .iter()
+            .find(|(lid, _)| lid == &user)
+            .map(|(_, pn)| pn.clone())
+            .or_else(|| {
+                (!ctx.m.sender_number.is_empty()).then(|| ctx.m.sender_number.clone())
+            })?;
+        format!("{pn}@s.whatsapp.net").parse::<Jid>().ok()
+    } else {
+        let lid = ctx
+            .lid_pn
+            .iter()
+            .find(|(_, pn)| pn == &user)
+            .map(|(lid, _)| lid.clone())?;
+        format!("{lid}@lid").parse::<Jid>().ok()
+    }
+}
+
 /// Hapus pesan pelanggar (admin revoke) bila bot admin.
-async fn delete_message(ctx: &Ctx) {
-    if ctx.bot_admin {
-        let _ = ctx
+/// Return true bila revoke terkirim. Error dicatat ke log —
+/// sebelumnya ditelan sehingga kegagalan tidak terlihat sama
+/// sekali dari luar.
+async fn delete_message(ctx: &Ctx) -> bool {
+    if !ctx.bot_admin {
+        eprintln!(
+            "[enforce] delete dilewati: bot bukan admin chat={} sender={}",
+            chat_str(ctx),
+            ctx.m.sender
+        );
+        return false;
+    }
+    let mut candidates = vec![ctx.m.sender.clone()];
+    if let Some(alt) = sender_jid_alt(ctx) {
+        candidates.push(alt);
+    }
+    for original_sender in candidates {
+        match ctx
             .client()
             .revoke_message_raw(
                 ctx.chat().clone(),
                 ctx.m.id.clone(),
                 RevokeType::Admin {
-                    original_sender: ctx.m.sender.clone(),
+                    original_sender: original_sender.clone(),
                 },
             )
-            .await;
+            .await
+        {
+            Ok(_) => return true,
+            Err(e) => eprintln!(
+                "[enforce] revoke gagal chat={} id={} original_sender={original_sender}: {e}",
+                chat_str(ctx),
+                ctx.m.id
+            ),
+        }
     }
+    false
 }
 
-async fn kick_sender(ctx: &Ctx) {
-    if ctx.bot_admin {
-        let _ = ctx
+/// Kick pengirim bila bot admin. Return true bila WhatsApp
+/// menerima pengeluaran peserta. Error dicatat ke log.
+async fn kick_sender(ctx: &Ctx) -> bool {
+    if !ctx.bot_admin {
+        eprintln!(
+            "[enforce] kick dilewati: bot bukan admin chat={} sender={}",
+            chat_str(ctx),
+            ctx.m.sender
+        );
+        return false;
+    }
+    let mut candidates = vec![ctx.m.sender.clone()];
+    if let Some(alt) = sender_jid_alt(ctx) {
+        candidates.push(alt);
+    }
+    for target in candidates {
+        match ctx
             .client()
             .groups()
-            .remove_participants(ctx.chat().clone(), &[ctx.m.sender.clone()])
-            .await;
+            .remove_participants(ctx.chat().clone(), &[target.clone()])
+            .await
+        {
+            Ok(responses) => {
+                if responses.iter().any(|r| r.is_ok()) {
+                    return true;
+                }
+                eprintln!(
+                    "[enforce] kick ditolak chat={} target={target} responses={responses:?}",
+                    chat_str(ctx)
+                );
+            }
+            Err(e) => eprintln!(
+                "[enforce] kick gagal chat={} target={target}: {e}",
+                chat_str(ctx)
+            ),
+        }
+    }
+    false
+}
+
+/// Kirim peringatan mention ke pelanggar. Bila kiriman mention
+/// gagal (mis. mention JID @lid ditolak server), ulangi sebagai
+/// teks polos supaya peringatan tetap terlihat; error dicatat.
+async fn send_warn(ctx: &Ctx, text: &str) {
+    if let Err(e) = setup::send_text_mentions(
+        ctx.client(),
+        ctx.chat(),
+        text,
+        vec![sender_jid(ctx)],
+    )
+    .await
+    {
+        eprintln!(
+            "[enforce] kirim peringatan mention gagal chat={} sender={}: {e}; coba teks polos",
+            chat_str(ctx),
+            ctx.m.sender
+        );
+        if let Err(e2) = setup::send_text(ctx.client(), ctx.chat(), text).await {
+            eprintln!(
+                "[enforce] kirim peringatan polos juga gagal chat={}: {e2}",
+                chat_str(ctx)
+            );
+        }
     }
 }
 
@@ -3601,28 +3823,43 @@ async fn punish(ctx: &Ctx, metode: &str, warn_text: String) {
     if metode == "kick" {
         kick_sender(ctx).await;
     }
-    let _ = setup::send_text_mentions(
-        ctx.client(),
-        ctx.chat(),
-        &warn_text,
-        vec![sender_jid(ctx)],
-    )
-    .await;
+    send_warn(ctx, &warn_text).await;
 }
 
 /// Penegakan anti*/mute/slowmode/banchat/mutegc/autoreply untuk
 /// pesan grup masuk. Return true bila pesan sudah ditindak dan
 /// tidak boleh diproses sebagai command. Admin/owner/fromMe bebas.
 ///
-/// Catatan koordinator: ctx.is_admin/bot_admin hanya terisi bila
-/// handle.rs fetch metadata — untuk penegakan penuh, needs_meta
-/// di handle.rs perlu diperluas ke semua pesan grup (atau minimal
-/// bila salah satu toggle grup ini aktif).
+/// ctx.is_admin/bot_admin terisi karena handle.rs mengambil
+/// metadata grup bila `enforcement_needs_meta` true untuk grup ini.
 pub async fn enforce_message(ctx: &Ctx) -> bool {
-    if !ctx.m.is_group || ctx.m.from_me || ctx.is_owner {
+    if !ctx.m.is_group {
         return false;
     }
     let cfg = group_cfg(ctx);
+    // Diagnostik antitoxic: catat setiap pesan toxic di grup yang
+    // antitoxic-nya ON beserta alasan bebas/tindak, supaya tes
+    // live berikutnya terbaca di docker logs (sebelumnya semua
+    // jalur senyap dan tidak bisa dilacak).
+    let toxic = cfg.antitoxic && toxic_hit(&ctx.m.body, &cfg.toxic_words);
+    if toxic {
+        eprintln!(
+            "[antitoxic] chat={} sender={} sender_number={} from_me={} is_owner={} is_admin={} bot_admin={} banned={} public_override={:?} body={:?}",
+            chat_str(ctx),
+            ctx.m.sender,
+            ctx.m.sender_number,
+            ctx.m.from_me,
+            ctx.is_owner,
+            ctx.is_admin,
+            ctx.bot_admin,
+            cfg.banned,
+            cfg.public_override,
+            ctx.m.body,
+        );
+    }
+    if ctx.m.from_me || ctx.is_owner {
+        return false;
+    }
     let me = sender_jid(ctx);
 
     // .banchat: grup diban, hanya owner (sudah lolos di atas).
@@ -3841,52 +4078,28 @@ pub async fn enforce_message(ctx: &Ctx) -> bool {
         .await;
         return true;
     }
-    if cfg.antitoxic {
-        let hit = DEFAULT_TOXIC.iter().any(|w| {
-            lower
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|tok| tok == *w)
-        }) || cfg.toxic_words.iter().any(|w| lower.contains(w.as_str()));
-        if hit {
-            let chat = chat_str(ctx);
-            let (count, max, metode) = st::update(db_dir(ctx), |d| {
-                let g = d.group_mut(&chat);
-                let entry = g.toxic_warns.entry(me.clone()).or_insert(0);
-                *entry += 1;
-                (
-                    *entry,
-                    g.antitoxic_max_warn,
-                    g.metode("antitoxic").to_string(),
-                )
-            });
-            if count >= max {
-                punish(
-                    ctx,
-                    &metode,
-                    format!(
-                        "🚫 @{} di-{} karena toxic. ({count}/{max})",
-                        ctx.m.sender_number,
-                        if metode == "kick" { "kick" } else { "hapus pesannya" }
-                    ),
-                )
-                .await;
-                st::update(db_dir(ctx), |d| {
-                    d.group_mut(&chat).toxic_warns.remove(&me);
-                });
-            } else {
-                punish(
-                    ctx,
-                    "remove",
-                    format!(
-                        "⚠️ @{} berkata kasar.\nPeringatan ke {count} dari {max}, pelanggaran berikutnya bisa di-{}.",
-                        ctx.m.sender_number,
-                        if metode == "kick" { "kick" } else { "hapus" }
-                    ),
-                )
-                .await;
-            }
-            return true;
-        }
+    if cfg.antitoxic && toxic_hit(&body, &cfg.toxic_words) {
+        // Admin/owner/fromMe sudah bebas di atas. Aturan Renzy:
+        // hapus saja tiap kata toxic + peringatan singkat,
+        // tanpa hitungan pelanggaran dan tanpa kick.
+        let who = if ctx.m.sender_number.is_empty() {
+            ctx.m.sender.user.to_string()
+        } else {
+            ctx.m.sender_number.clone()
+        };
+        let deleted = delete_message(ctx).await;
+        let text = toxic_warn_text(&who, deleted);
+        eprintln!(
+            "[antitoxic] aksi chat={} sender={} deleted={deleted} bot_admin={}",
+            chat_str(ctx),
+            ctx.m.sender,
+            ctx.bot_admin
+        );
+        // Mention hanya pelanggar; send_warn menyaring daftar ke
+        // @nomor yang tertulis di teks (anti tag-all) dan jatuh
+        // ke teks polos bila kiriman mention gagal.
+        send_warn(ctx, &text).await;
+        return true;
     }
     if cfg.anticustom {
         for rule in &cfg.anticustom_rules {
@@ -4093,6 +4306,49 @@ mod tests {
         assert!(contains_wa_link("https://chat.whatsapp.com/AbCdEfGh"));
         assert!(contains_wa_link("wa.me/6281234567890"));
         assert!(!contains_wa_link("https://example.com"));
+    }
+
+    #[test]
+    fn toxic_matching() {
+        // Kata bawaan, kapital, tanda baca.
+        // Bukti live NL.NET 2026-12-21: kata-kata ini harus kena.
+        assert!(toxic_hit("kontol", &[]));
+        assert!(toxic_hit("AH MEMEK", &[]));
+        assert!(toxic_hit("memek", &[]));
+        assert!(toxic_hit("anjing lu", &[]));
+        assert!(toxic_hit("dasar BANGSAT!", &[]));
+        assert!(toxic_hit("goblok banget", &[]));
+        // Leetspeak + huruf berulang + pemisah.
+        assert!(toxic_hit("4nj1ng", &[]));
+        assert!(toxic_hit("k0ntol", &[]));
+        assert!(toxic_hit("anjiiing", &[]));
+        assert!(toxic_hit("a.n.j.i.n.g", &[]));
+        assert!(toxic_hit("b4ngs@t", &[]));
+        // Custom, termasuk multi-kata.
+        assert!(toxic_hit("kata rahasia dong", &["rahasia".to_string()]));
+        assert!(toxic_hit(
+            "jual akun murah",
+            &["jual akun".to_string()]
+        ));
+        assert!(!toxic_hit("jual beli akun", &["jual akun".to_string()]));
+        // Kata sah yang mengandung potongan toxic tidak kena.
+        assert!(!toxic_hit("aku mau tahu kabarmu", &[]));
+        assert!(!toxic_hit("masuk grup ya", &[]));
+        assert!(!toxic_hit("halo semua apa kabar", &[]));
+        assert!(!toxic_hit("", &[]));
+    }
+
+    #[test]
+    fn toxic_warn_text_tanpa_kick() {
+        let deleted = toxic_warn_text("628123", true);
+        assert_eq!(deleted, "⚠️ @628123 berkata kasar, pesanmu dihapus.");
+        let kept = toxic_warn_text("628123", false);
+        assert!(kept.contains("belum bisa dihapus"));
+        for text in [&deleted, &kept] {
+            assert!(!text.to_lowercase().contains("kick"));
+            assert!(!text.contains("Peringatan"));
+            assert!(!text.contains("/2"));
+        }
     }
 
     #[test]

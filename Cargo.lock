@@ -100,6 +100,7 @@ dependencies = [
  "cbc",
  "chrono",
  "cipher",
+ "flate2",
  "image",
  "image-webp",
  "kamadak-exif",

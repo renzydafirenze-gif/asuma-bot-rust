@@ -30,13 +30,30 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
                 group::hidetag::run(ctx).await?;
             }
         }
-        "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete" => {
+        "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete" | "welcomeimg" => {
             group::manage::run(ctx).await?
+        }
+        // .adminonly per grup (hanya admin bisa pakai bot di grup
+        // itu). Di DM, .onlyadmin/.adminonly tetap toggle global
+        // lama di conv_owner; .adminsaja khusus grup.
+        "adminonly" | "onlyadmin" | "adminsaja" => {
+            if ctx.m.is_group || cmd == "adminsaja" {
+                group::manage::run(ctx).await?
+            } else {
+                return extra::run(ctx).await;
+            }
         }
         "kudeta" | "antikudeta" => group::kudeta::run(ctx).await?,
         // .cekgroup menimpa alias groupinfo lama di conv_group/
         // conv_owner (dispatch ini jalan sebelum extra).
         "cekgroup" | "infogrup" | "groupinfo" => group::cekgroup::run(ctx).await?,
+        "outgroup" | "leftgroup" | "leavegroup" | "keluargrup" => {
+            group::outgroup::run(ctx).await?
+        }
+        // .del: admin reply pesan -> bot hapus pesan itu untuk
+        // semua orang (dispatch sebelum extra, tidak ada tabrakan
+        // dengan sub-perintah "del" di schedule/plugin).
+        "del" | "delete" | "hapuspesan" => group::del::run(ctx).await?,
         // media
         "sticker" | "s" => media::sticker::run(ctx).await?,
         "toimg" | "toimage" | "stickertoimg" | "tovid" | "tovideo" | "tomp4" => {
@@ -69,6 +86,9 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
         "public" | "self" => owner_only(ctx, owner::mode::run(ctx)).await?,
         "restart" | "setpref" | "bc" | "broadcast" => {
             owner_only(ctx, owner::owner::run(ctx)).await?
+        }
+        "listgrup" | "listgroup" | "cekgrupbot" | "grupbot" => {
+            owner_only(ctx, owner::listgrup::run(ctx)).await?
         }
         "plugin" => owner_only(ctx, owner::plugin::run(ctx)).await?,
         "listplugin" | "listp" | "listplugins" | "getp" | "gp" | "getplugin" | "getplugins"

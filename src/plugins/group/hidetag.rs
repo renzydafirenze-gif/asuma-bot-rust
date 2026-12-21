@@ -28,5 +28,6 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     } else {
         ctx.text.clone()
     };
-    setup::send_text_mentions(ctx.client(), ctx.chat(), &message, mentions).await
+    // Perintah tag-all eksplisit: satu-satunya jalur mention tersembunyi.
+    setup::send_text_tagall(ctx.client(), ctx.chat(), &message, mentions).await
 }

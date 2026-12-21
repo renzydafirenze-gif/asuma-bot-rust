@@ -5,11 +5,15 @@ use std::sync::Arc;
 
 use whatsapp_rust::prelude::*;
 use whatsapp_rust::send::RevokeType;
+use whatsapp_rust::{
+    ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget, ProfilePictureType,
+};
 use whatsapp_rust::wacore::stanza::groups::GroupNotificationAction;
 use whatsapp_rust::waproto::whatsapp as wa;
 
 use crate::core::serialize::Msg;
-use crate::lib::setup;
+use crate::lib::{scrape, setup};
+use crate::plugins::extra::conv_group;
 use crate::state::{AppState, CachedMessage};
 
 /// Deteksi link undangan grup WhatsApp di teks.
@@ -160,44 +164,235 @@ pub async fn check_antilink(
     true
 }
 
-/// Welcome/goodbye dari event GroupUpdate whatsapp-rust.
-pub async fn handle_group_event(state: AppState, event: Arc<Event>, client: Arc<Client>) {
-    let Event::GroupUpdate(update) = &*event else {
-        return;
-    };
-    let chat_str = update.group_jid.to_string();
-    if !state.group_settings(&chat_str).welcome {
-        return;
-    }
-    let (participants, joined) = match &*update.action {
-        GroupNotificationAction::Add { participants, .. } => (participants, true),
-        GroupNotificationAction::Remove { participants, .. } => (participants, false),
-        _ => return,
-    };
-    if participants.is_empty() {
-        return;
-    }
-    let mut mentions = Vec::new();
-    let mut names = Vec::new();
-    for p in participants {
-        let jid = p.phone_number.clone().unwrap_or_else(|| p.jid.clone());
-        mentions.push(jid.to_string());
-        names.push(format!("@{}", jid.user));
-    }
-    let text = if joined {
+/// Teks bawaan welcome/goodbye (tanpa template custom).
+fn default_text(joined: bool, names: &[String]) -> String {
+    if joined {
         format!(
             "👋 Selamat datang {} di grup!\nSemoga betah, jangan lupa baca deskripsi grup ya.",
             names.join(", ")
         )
     } else {
         format!("👋 {} telah meninggalkan grup. Sampai jumpa!", names.join(", "))
+    }
+}
+
+/// Apakah event ini perlu disambut? Join mengikuti toggle
+/// .welcome; leave mengikuti pengaturan goodbye eksplisit bila
+/// pernah diatur admin, selain itu ikut .welcome (perilaku lama).
+fn should_greet(joined: bool, welcome_on: bool, cfg: &conv_group::WelcomeCfg) -> bool {
+    if joined {
+        welcome_on
+    } else if cfg.goodbye_set {
+        cfg.goodbye_on
+    } else {
+        welcome_on
+    }
+}
+
+/// Bangun (teks, mentions) per pesan sambutan. Template custom
+/// dirender per member (placeholder {user} satu orang); tanpa
+/// template, atau member yang masuk/keluar banyak (>3), satu
+/// pesan ringkas menyebut semua nama agar tidak spam.
+fn greet_messages(
+    joined: bool,
+    template: Option<&str>,
+    members: &[(String, String)], // (jid, nomor)
+    group_name: &str,
+    desc: &str,
+    count: usize,
+    bot_name: &str,
+) -> Vec<(String, Vec<String>)> {
+    let names: Vec<String> = members.iter().map(|(_, n)| format!("@{n}")).collect();
+    match template {
+        Some(tpl) if members.len() <= 3 => members
+            .iter()
+            .map(|(jid, number)| {
+                let text = conv_group::render_placeholders(
+                    tpl, number, group_name, desc, count, bot_name, ".",
+                );
+                (text, vec![jid.clone()])
+            })
+            .collect(),
+        _ => vec![(
+            default_text(joined, &names),
+            members.iter().map(|(jid, _)| jid.clone()).collect(),
+        )],
+    }
+}
+
+/// Foto profil grup (ukuran penuh), None bila grup tidak punya
+/// PP / lookup gagal / unduh gagal — pemanggil fallback teks.
+async fn group_picture(client: &Arc<Client>, group_jid: &Jid) -> Option<Vec<u8>> {
+    let lookup = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        client.pictures().lookup(ProfilePictureRequest::new(
+            ProfilePictureTarget::Group(group_jid),
+            ProfilePictureType::Full,
+        )),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let ProfilePictureLookup::Found(pic) = lookup else {
+        return None;
     };
-    let _ = setup::send_text_mentions(&client, &update.group_jid, &text, mentions).await;
+    scrape::download_bytes(&pic.url, 8 * 1024 * 1024).await.ok()
+}
+
+/// Welcome/goodbye dari event GroupUpdate whatsapp-rust.
+/// Teks custom .setwelcome/.setgoodbye dipakai bila ada; gambar
+/// foto profil grup jadi gambar sambutan (caption = teks) bila
+/// .welcomeimg ON (default) dan grup punya PP, selain itu teks.
+pub async fn handle_group_event(state: AppState, event: Arc<Event>, client: Arc<Client>) {
+    let Event::GroupUpdate(update) = &*event else {
+        return;
+    };
+    let chat_str = update.group_jid.to_string();
+    let settings = state.group_settings(&chat_str);
+    let cfg = conv_group::welcome_cfg(&state.config.database_dir, &chat_str);
+    let (participants, joined) = match &*update.action {
+        GroupNotificationAction::Add { participants, .. } => (participants, true),
+        GroupNotificationAction::Remove { participants, .. } => (participants, false),
+        _ => return,
+    };
+    if participants.is_empty() || !should_greet(joined, settings.welcome, &cfg) {
+        return;
+    }
+    let members: Vec<(String, String)> = participants
+        .iter()
+        .map(|p| {
+            let jid = p.phone_number.clone().unwrap_or_else(|| p.jid.clone());
+            (jid.to_string(), jid.user.to_string())
+        })
+        .collect();
+    // Metadata untuk placeholder {group}/{desc}/{count} (best effort).
+    let meta = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.groups().fetch_metadata(&update.group_jid),
+    )
+    .await
+    .ok()
+    .and_then(|r| r.ok());
+    let (group_name, desc, count) = match &meta {
+        Some(m) => (
+            m.subject.clone().unwrap_or_default(),
+            m.description.clone().unwrap_or_default(),
+            m.participant_count
+                .map(|c| c as usize)
+                .unwrap_or_else(|| m.participants.len()),
+        ),
+        None => (String::new(), String::new(), members.len()),
+    };
+    let template = if joined {
+        cfg.welcome_msg.as_deref()
+    } else {
+        cfg.goodbye_msg.as_deref()
+    };
+    let messages = greet_messages(
+        joined,
+        template,
+        &members,
+        &group_name,
+        &desc,
+        count,
+        &state.config.name,
+    );
+    // Satu kali ambil PP grup untuk semua pesan event ini.
+    let picture = if settings.welcome_img {
+        group_picture(&client, &update.group_jid).await
+    } else {
+        None
+    };
+    for (text, mentions) in messages {
+        let sent = match &picture {
+            Some(bytes) => {
+                setup::send_image_mentions(
+                    &client,
+                    &update.group_jid,
+                    bytes.clone(),
+                    &text,
+                    mentions.clone(),
+                )
+                .await
+            }
+            None => Err(anyhow::anyhow!("tanpa gambar")),
+        };
+        if sent.is_err() {
+            // Fallback teks (PP tidak ada/gagal, atau kirim gambar gagal).
+            let _ =
+                setup::send_text_mentions(&client, &update.group_jid, &text, mentions).await;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::contains_group_link;
+    use super::{contains_group_link, greet_messages, should_greet};
+    use crate::plugins::extra::conv_group::WelcomeCfg;
+
+    fn cfg(goodbye_on: bool, goodbye_set: bool) -> WelcomeCfg {
+        WelcomeCfg {
+            welcome_msg: None,
+            goodbye_msg: None,
+            goodbye_on,
+            goodbye_set,
+        }
+    }
+
+    #[test]
+    fn greet_join_ikut_welcome_leave_ikut_goodbye_eksplisit() {
+        // Join: hanya toggle .welcome.
+        assert!(should_greet(true, true, &cfg(false, false)));
+        assert!(!should_greet(true, false, &cfg(true, true)));
+        // Leave belum pernah diatur: ikut .welcome (perilaku lama).
+        assert!(should_greet(false, true, &cfg(false, false)));
+        assert!(!should_greet(false, false, &cfg(false, false)));
+        // Leave diatur eksplisit: keputusan goodbye yang menang.
+        assert!(!should_greet(false, true, &cfg(false, true)));
+        assert!(should_greet(false, false, &cfg(true, true)));
+    }
+
+    #[test]
+    fn greet_template_custom_per_member() {
+        let members = vec![
+            ("628111@s.whatsapp.net".to_string(), "628111".to_string()),
+            ("628222@s.whatsapp.net".to_string(), "628222".to_string()),
+        ];
+        let out = greet_messages(
+            true,
+            Some("Halo {user}, selamat datang di {group}! Member ke-{count}"),
+            &members,
+            "Grup Tes",
+            "deskripsi",
+            42,
+            "Asuma",
+        );
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].0, "Halo @628111, selamat datang di Grup Tes! Member ke-42");
+        assert_eq!(out[0].1, vec!["628111@s.whatsapp.net".to_string()]);
+        assert_eq!(out[1].1, vec!["628222@s.whatsapp.net".to_string()]);
+    }
+
+    #[test]
+    fn greet_tanpa_template_atau_banyak_member_satu_pesan() {
+        let members: Vec<(String, String)> = (0..5)
+            .map(|i| {
+                (
+                    format!("62800{i}@s.whatsapp.net"),
+                    format!("62800{i}"),
+                )
+            })
+            .collect();
+        // Banyak member + template: ringkas satu pesan bawaan.
+        let out = greet_messages(true, Some("Halo {user}"), &members, "G", "", 5, "Asuma");
+        assert_eq!(out.len(), 1);
+        assert!(out[0].0.contains("@628000"));
+        assert_eq!(out[0].1.len(), 5);
+        // Tanpa template goodbye.
+        let out = greet_messages(false, None, &members[..1], "G", "", 4, "Asuma");
+        assert_eq!(out.len(), 1);
+        assert!(out[0].0.contains("telah meninggalkan grup"));
+    }
 
     #[test]
     fn deteksi_link_grup() {

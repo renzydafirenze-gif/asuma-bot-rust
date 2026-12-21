@@ -83,28 +83,91 @@ pub fn normalize_number(raw: &str) -> Option<String> {
 // .wastalk — lookup profil WhatsApp sekali jalan
 // ---------------------------------------------------------------------------
 
+/// Target .wastalk: JID untuk lookup + nomor PN bila diketahui.
+/// Mention/reply di grup LID datang sebagai JID `@lid` — itu BUKAN
+/// nomor telepon, jadi jangan pernah digitnya diperlakukan nomor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WastalkTarget {
+    pub jid: Jid,
+    pub number: Option<String>,
+}
+
+fn target_from_jid(raw: &str, lid_pn: &[(String, String)]) -> Option<WastalkTarget> {
+    let jid = raw.trim().parse::<Jid>().ok()?;
+    if jid.server.is_pn_family() {
+        let number = jid.user.to_string();
+        let jid = format!("{number}@s.whatsapp.net").parse::<Jid>().ok()?;
+        return Some(WastalkTarget {
+            jid,
+            number: Some(number),
+        });
+    }
+    if jid.server.is_lid_family() {
+        // Resolve LID -> nomor lewat pemetaan peserta grup.
+        if let Some((_, pn)) = lid_pn.iter().find(|(lid, _)| lid == &jid.user.to_string()) {
+            if let Ok(pn_jid) = format!("{pn}@s.whatsapp.net").parse::<Jid>() {
+                return Some(WastalkTarget {
+                    jid: pn_jid,
+                    number: Some(pn.clone()),
+                });
+            }
+        }
+        // Nomor tidak diketahui: lookup langsung pakai JID LID
+        // (is_on_whatsapp/get_user_info/foto mendukung LID).
+        let lid_jid = format!("{}@lid", jid.user).parse::<Jid>().ok()?;
+        return Some(WastalkTarget {
+            jid: lid_jid,
+            number: None,
+        });
+    }
+    None
+}
+
+/// Urutan target: 1) mention, 2) pengirim pesan yang di-reply,
+/// 3) nomor yang diketik. Teks mention ("@628…"/"@<lid>") tidak
+/// boleh menang atas mentioned_jid — dulu itu bug-nya: teks selalu
+/// non-kosong saat mention, jadi cabang mention/reply tidak pernah
+/// jalan dan digit LID diperlakukan sebagai nomor telepon.
+pub fn resolve_wastalk_target(
+    mentioned: &[String],
+    quoted_sender: Option<&str>,
+    text: &str,
+    lid_pn: &[(String, String)],
+) -> Option<WastalkTarget> {
+    for m in mentioned {
+        if let Some(t) = target_from_jid(m, lid_pn) {
+            return Some(t);
+        }
+    }
+    if let Some(sender) = quoted_sender {
+        if let Some(t) = target_from_jid(sender, lid_pn) {
+            return Some(t);
+        }
+    }
+    let number = normalize_number(text.trim())?;
+    let jid = format!("{number}@s.whatsapp.net").parse::<Jid>().ok()?;
+    Some(WastalkTarget {
+        jid,
+        number: Some(number),
+    })
+}
+
 async fn wastalk(ctx: &Ctx) -> anyhow::Result<()> {
     let p = &ctx.used_prefix;
-    // Target: argumen nomor, mention, atau reply.
-    let raw = if !ctx.text.trim().is_empty() {
-        ctx.text.trim().to_string()
-    } else if let Some(m) = ctx.m.mentioned_jid.first() {
-        m.clone()
-    } else if let Some(q) = &ctx.m.quoted {
-        q.sender.clone()
-    } else {
-        String::new()
-    };
-    let Some(number) = normalize_number(&raw) else {
+    let Some(target) = resolve_wastalk_target(
+        &ctx.m.mentioned_jid,
+        ctx.m.quoted.as_ref().map(|q| q.sender.as_str()),
+        &ctx.text,
+        &ctx.lid_pn,
+    ) else {
         return ctx
             .reply(format!(
-                "🔎 *WASTALK*\n\nCara pakai: `{p}wastalk <nomor>`\nContoh: `{p}wastalk 081234567890`\nBisa juga mention/reply orangnya.\n\n_Hanya profil publik sekali cek, tanpa tracking online._"
+                "🔎 *WASTALK*\n\nCara pakai: `{p}wastalk <nomor>`\nContoh: `{p}wastalk 081234567890`\nBisa juga tag/mention atau reply pesan orangnya.\n\n_Hanya profil publik sekali cek, tanpa tracking online._"
             ))
             .await;
     };
-    let Ok(jid) = format!("{number}@s.whatsapp.net").parse::<Jid>() else {
-        return ctx.reply("❌ Nomor tidak valid.").await;
-    };
+    let mut jid = target.jid;
+    let mut number = target.number;
     let client = ctx.client();
 
     let registered = match tokio::time::timeout(
@@ -113,18 +176,38 @@ async fn wastalk(ctx: &Ctx) -> anyhow::Result<()> {
     )
     .await
     {
-        Ok(Ok(results)) => results.first().map(|r| (r.is_registered, r.is_business)),
+        Ok(Ok(results)) => results.into_iter().next().map(|r| {
+            (
+                r.is_registered,
+                r.is_business,
+                r.pn_jid,
+                r.username.map(|u| u.to_string()),
+            )
+        }),
         Ok(Err(e)) => {
             return ctx.reply(format!("❌ Gagal cek nomor: {e}")).await;
         }
         Err(_) => return ctx.reply("❌ Timeout cek nomor, coba lagi.").await,
     };
-    let Some((is_registered, mut is_business)) = registered else {
+    let Some((is_registered, mut is_business, pn_jid, mut username)) = registered else {
         return ctx.reply("❌ WhatsApp tidak memberi hasil untuk nomor itu.").await;
+    };
+    // Target LID: server kadang membuka PN-nya di hasil usync.
+    if number.is_none() {
+        if let Some(pn) = pn_jid {
+            number = Some(pn.user.to_string());
+            jid = pn;
+        }
+    }
+    let number_line = match &number {
+        Some(n) => format!("📱 Nomor: +{n}"),
+        None => "📱 Nomor: _(disembunyikan — akun LID)_".to_string(),
     };
     if !is_registered {
         return ctx
-            .reply(format!("🔎 *WASTALK*\n\n📱 Nomor: +{number}\n❌ *Tidak terdaftar* di WhatsApp."))
+            .reply(format!(
+                "🔎 *WASTALK*\n\n{number_line}\n❌ *Tidak terdaftar* di WhatsApp."
+            ))
             .await;
     }
 
@@ -140,6 +223,14 @@ async fn wastalk(ctx: &Ctx) -> anyhow::Result<()> {
         if let Some(info) = map.values().next() {
             about = info.status.clone().filter(|s| !s.trim().is_empty());
             is_business = is_business || info.is_business;
+            if username.is_none() {
+                username = info.username.as_ref().map(|u| u.to_string());
+            }
+            if number.is_none() {
+                if let Some(pn) = &info.pn_jid {
+                    number = Some(pn.user.to_string());
+                }
+            }
             verified_name = info
                 .verified_name
                 .as_ref()
@@ -182,10 +273,17 @@ async fn wastalk(ctx: &Ctx) -> anyhow::Result<()> {
         }
     }
 
+    let number_line = match &number {
+        Some(n) => format!("📱 Nomor: +{n}"),
+        None => "📱 Nomor: _(disembunyikan — akun LID)_".to_string(),
+    };
     let mut text = format!(
-        "🔎 *WASTALK*\n\n📱 Nomor: +{number}\n✅ Terdaftar di WhatsApp\n🏢 Akun bisnis: {}",
+        "🔎 *WASTALK*\n\n{number_line}\n✅ Terdaftar di WhatsApp\n🏢 Akun bisnis: {}",
         if is_business { "Ya" } else { "Tidak" }
     );
+    if let Some(u) = &username {
+        text += &format!("\n👤 Username: @{u}");
+    }
     if let Some(name) = verified_name {
         text += &format!("\n✔️ Nama terverifikasi: {name}");
     }
@@ -945,6 +1043,57 @@ mod tests {
         assert_eq!(normalize_number("0812-3456-7890").as_deref(), Some("6281234567890"));
         assert_eq!(normalize_number("+62 812 3456 7890").as_deref(), Some("6281234567890"));
         assert_eq!(normalize_number("12345"), None);
+    }
+
+    #[test]
+    fn wastalk_target_mention_reply_nomor() {
+        let map = vec![("123456789012345".to_string(), "6281234567890".to_string())];
+        // Mention PN menang atas teks "@628…" dan nomor ketik.
+        let t = resolve_wastalk_target(
+            &["628999888777@s.whatsapp.net".into()],
+            None,
+            "@628999888777",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(t.number.as_deref(), Some("628999888777"));
+        assert_eq!(t.jid.to_string(), "628999888777@s.whatsapp.net");
+        // Mention LID terpetakan ke nomor peserta grup.
+        let t = resolve_wastalk_target(
+            &["123456789012345@lid".into()],
+            None,
+            "@123456789012345",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(t.number.as_deref(), Some("6281234567890"));
+        assert_eq!(t.jid.to_string(), "6281234567890@s.whatsapp.net");
+        // Mention LID tanpa pemetaan: lookup via JID LID, bukan
+        // digit LID diperlakukan nomor telepon.
+        let t = resolve_wastalk_target(&["999888777666555@lid".into()], None, "", &map).unwrap();
+        assert_eq!(t.number, None);
+        assert_eq!(t.jid.to_string(), "999888777666555@lid");
+        // Reply: pengirim pesan yang di-quote (LID terpetakan / PN).
+        let t = resolve_wastalk_target(&[], Some("123456789012345@lid"), "", &map).unwrap();
+        assert_eq!(t.number.as_deref(), Some("6281234567890"));
+        let t =
+            resolve_wastalk_target(&[], Some("628111222333@s.whatsapp.net"), "", &map).unwrap();
+        assert_eq!(t.number.as_deref(), Some("628111222333"));
+        // Mention tidak valid dilewati, jatuh ke reply.
+        let t = resolve_wastalk_target(
+            &["12345@g.us".into()],
+            Some("628111222333@s.whatsapp.net"),
+            "",
+            &map,
+        )
+        .unwrap();
+        assert_eq!(t.number.as_deref(), Some("628111222333"));
+        // Fallback nomor ketik format lokal.
+        let t = resolve_wastalk_target(&[], None, "0812-3456-7890", &map).unwrap();
+        assert_eq!(t.number.as_deref(), Some("6281234567890"));
+        // Kosong semua -> tidak ada target.
+        assert!(resolve_wastalk_target(&[], Some(""), "", &map).is_none());
+        assert!(resolve_wastalk_target(&[], None, "halo", &map).is_none());
     }
 
     #[test]

@@ -9,6 +9,7 @@
 //! cek persen fun_pack, .gacha tetap alias cekgacha).
 
 pub mod conv_ai;
+pub mod doc_pack;
 pub mod exif_pack;
 pub mod five_pack;
 pub mod conv_fun;
@@ -21,6 +22,7 @@ pub mod conv_tools;
 pub mod fun_pack;
 pub mod rpg_pack;
 pub mod info_pack;
+pub mod mc_pack;
 pub mod user_pack;
 pub mod noapi_pack;
 pub mod osint_pack;
@@ -56,6 +58,10 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     if exif_pack::run(ctx).await? {
         return Ok(true);
     }
+    // .cekdoc isi/metadata dokumen lokal (PDF/DOCX/ZIP/APK/dll).
+    if doc_pack::run(ctx).await? {
+        return Ok(true);
+    }
     // .wastalk/.menfess/.anime/.crypto/.hotnews (sebelum conv_*:
     // menimpa alias .anime gaya gambar & .menfess confess lama).
     if five_pack::run(ctx).await? {
@@ -63,6 +69,10 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     }
     // .vs/.vssoc perbandingan SoC.
     if soc_vs::run(ctx).await? {
+        return Ok(true);
+    }
+    // .mcs status server Minecraft (mcsrvstat.us).
+    if mc_pack::run(ctx).await? {
         return Ok(true);
     }
     // .cekresi/.hp (+.spekhp lebih lengkap dari conv_tools lama).

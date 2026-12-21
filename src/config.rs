@@ -64,6 +64,23 @@ impl Config {
     }
 
     pub fn is_owner_number(&self, digits: &str) -> bool {
-        self.owner.iter().any(|o| o == digits)
+        // Pengirim LID sender_number-nya kosong; entri owner kosong
+        // (mis. dari config.toml) tidak boleh cocok dengannya, kalau
+        // tidak semua pengirim LID jadi owner dan bebas penegakan.
+        !digits.is_empty() && self.owner.iter().any(|o| o == digits)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn owner_kosong_tidak_cocok_pengirim_lid() {
+        let mut cfg = Config::default();
+        cfg.owner = vec![String::new(), "628123".to_string()];
+        assert!(!cfg.is_owner_number(""));
+        assert!(cfg.is_owner_number("628123"));
+        assert!(!cfg.is_owner_number("628124"));
     }
 }

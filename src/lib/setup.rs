@@ -20,7 +20,64 @@ pub async fn send_text(client: &Arc<Client>, jid: &Jid, text: &str) -> anyhow::R
     Ok(())
 }
 
+/// Saring daftar mention: hanya JID yang benar-benar disebut
+/// sebagai `@<nomor>` di teks yang boleh memicu notifikasi.
+/// Ini pagar pengaman anti tag-all tidak sengaja (insiden grup APB
+/// 2026-12-21): daftar peserta grup yang bocor ke helper ini tidak
+/// akan men-tag siapa pun bila teksnya tidak menyebut mereka.
+/// Mention tersembunyi yang memang disengaja hanya lewat
+/// `send_text_tagall` (perintah .hidetag/.tagall/.totag eksplisit).
+pub fn filter_mentions_in_text(text: &str, mentions: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for jid in mentions {
+        let user = jid.split('@').next().unwrap_or("");
+        if user.is_empty() || out.contains(&jid) {
+            continue;
+        }
+        // `@<nomor>` harus utuh: karakter sesudahnya bukan digit
+        // (agar @628123 tidak cocok dengan @6281234).
+        let needle = format!("@{user}");
+        let mut start = 0;
+        let mut found = false;
+        while let Some(pos) = text[start..].find(&needle) {
+            let after = start + pos + needle.len();
+            if !text[after..].starts_with(|c: char| c.is_ascii_digit()) {
+                found = true;
+                break;
+            }
+            start += pos + 1;
+        }
+        if found {
+            out.push(jid);
+        }
+    }
+    out
+}
+
 pub async fn send_text_mentions(
+    client: &Arc<Client>,
+    jid: &Jid,
+    text: &str,
+    mentions: Vec<String>,
+) -> anyhow::Result<()> {
+    let mentions = filter_mentions_in_text(text, mentions);
+    send_text_mentions_unchecked(client, jid, text, mentions).await
+}
+
+/// Tag semua member secara SENGAJA (mention tersembunyi, teks tidak
+/// perlu menyebut @nomor). HANYA untuk perintah eksplisit
+/// .hidetag/.tagall/.totag/.ht dan aliasnya — jangan dipakai jalur
+/// lain, ini persis perilaku tag-all.
+pub async fn send_text_tagall(
+    client: &Arc<Client>,
+    jid: &Jid,
+    text: &str,
+    mentions: Vec<String>,
+) -> anyhow::Result<()> {
+    send_text_mentions_unchecked(client, jid, text, mentions).await
+}
+
+async fn send_text_mentions_unchecked(
     client: &Arc<Client>,
     jid: &Jid,
     text: &str,
@@ -54,6 +111,44 @@ pub async fn send_image(
         .send_message(jid.clone(), media::image_message(upload, opts))
         .await?;
     Ok(())
+}
+
+/// Kirim gambar + caption dengan mention yang disaring
+/// `filter_mentions_in_text` (pagar anti tag-all yang sama dengan
+/// send_text_mentions): hanya JID yang disebut `@<nomor>` di
+/// caption yang memicu notifikasi.
+pub async fn send_image_mentions(
+    client: &Arc<Client>,
+    jid: &Jid,
+    bytes: Vec<u8>,
+    caption: &str,
+    mentions: Vec<String>,
+) -> anyhow::Result<()> {
+    let upload = client
+        .upload(bytes, MediaType::Image, UploadOptions::default())
+        .await?;
+    let opts = ImageOptions::default().with_caption(caption);
+    let msg = attach_image_mentions(media::image_message(upload, opts), caption, mentions);
+    client.send_message(jid.clone(), msg).await?;
+    Ok(())
+}
+
+/// Pasang context_info.mentioned_jid hasil saringan ke pesan
+/// gambar. Dipisah agar bisa diuji tanpa jaringan.
+fn attach_image_mentions(
+    mut msg: wa::Message,
+    caption: &str,
+    mentions: Vec<String>,
+) -> wa::Message {
+    let mentions = filter_mentions_in_text(caption, mentions);
+    if !mentions.is_empty() {
+        if let Some(img) = msg.image_message.as_option_mut() {
+            let mut context = wa::ContextInfo::default();
+            context.mentioned_jid = mentions;
+            img.context_info = MessageField::some(context);
+        }
+    }
+    msg
 }
 
 pub async fn send_video(
@@ -423,6 +518,79 @@ pub async fn send_audio_sticker(
     );
     client.send_message(jid.clone(), msg).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod mention_filter_tests {
+    use super::filter_mentions_in_text;
+    use whatsapp_rust::waproto::whatsapp as wa;
+
+    fn jids(nums: &[&str]) -> Vec<String> {
+        nums.iter()
+            .map(|n| format!("{n}@s.whatsapp.net"))
+            .collect()
+    }
+
+    #[test]
+    fn reply_tanpa_sebutan_tidak_men_tag_siapa_pun() {
+        // Regresi insiden APB: teks gate registrasi + daftar peserta
+        // grup tidak boleh menghasilkan mention apa pun.
+        let peserta = jids(&["628111111111", "628222222222", "628333333333"]);
+        let out = filter_mentions_in_text(
+            "❌ Kamu belum terdaftar. Ketik .daftar <nama>.<umur>",
+            peserta,
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn hanya_yang_disebut_di_teks() {
+        let out = filter_mentions_in_text(
+            "halo @628111111111 dan @628333333333",
+            jids(&["628111111111", "628222222222", "628333333333"]),
+        );
+        assert_eq!(out, jids(&["628111111111", "628333333333"]));
+    }
+
+    #[test]
+    fn nomor_prefix_tidak_salah_cocok_dan_dedupe() {
+        let out = filter_mentions_in_text(
+            "@6281234 halo",
+            jids(&["628123", "6281234", "6281234"]),
+        );
+        assert_eq!(out, jids(&["6281234"]));
+    }
+
+    #[test]
+    fn gambar_welcome_mention_tersaring() {
+        // Caption welcome hanya menyebut member baru; daftar yang
+        // bocor (semua peserta) tidak boleh jadi tag-all di gambar.
+        use super::attach_image_mentions;
+        use whatsapp_rust::waproto::protobuf::MessageField;
+        let caption = "👋 Selamat datang @628111111111 di grup!";
+        let mut img = wa::message::ImageMessage::default();
+        img.caption = Some(caption.to_string());
+        let mut msg = wa::Message::default();
+        msg.image_message = MessageField::some(img);
+        let msg = attach_image_mentions(
+            msg,
+            caption,
+            jids(&["628111111111", "628222222222", "628333333333"]),
+        );
+        let img = msg.image_message.as_option().expect("imageMessage");
+        assert_eq!(img.caption.as_deref(), Some(caption));
+        let ci = img.context_info.as_option().expect("contextInfo");
+        assert_eq!(ci.mentioned_jid, jids(&["628111111111"]));
+    }
+
+    #[test]
+    fn lid_yang_disebut_tetap_lolos() {
+        let out = filter_mentions_in_text(
+            "👋 Selamat datang @123456789012345 di grup!",
+            vec!["123456789012345@lid".to_string()],
+        );
+        assert_eq!(out, vec!["123456789012345@lid".to_string()]);
+    }
 }
 
 #[cfg(test)]

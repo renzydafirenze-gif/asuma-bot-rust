@@ -28,6 +28,9 @@ pub struct Ctx {
     pub group_name: String,
     /// JID peserta grup (untuk hidetag/broadcast), kosong bila bukan grup.
     pub participants: Vec<String>,
+    /// Pemetaan (user LID, user PN) peserta grup dari metadata,
+    /// untuk me-resolve mention/reply LID ke nomor (mis. .wastalk).
+    pub lid_pn: Vec<(String, String)>,
 }
 
 impl Ctx {
@@ -43,6 +46,13 @@ impl Ctx {
 }
 
 const PREFIX_CHARS: &str = "°•π÷×¶∆£¢€¥®™+✓_=|~!?@#$%^&.©^";
+
+/// Gate mode admin-only per grup (`.adminonly on`): perintah dari
+/// member non-admin di grup itu diabaikan diam-diam. Admin grup
+/// dan owner selalu lolos; DM tidak terpengaruh.
+pub fn adminonly_blocks(is_group: bool, admin_only: bool, is_admin: bool, is_owner: bool) -> bool {
+    is_group && admin_only && !is_admin && !is_owner
+}
 
 pub fn parse_command(body: &str, prefa: &[String]) -> (String, String, Vec<String>) {
     let body = body.trim();
@@ -131,25 +141,50 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     // Metadata grup: nama, peserta, admin.
     let mut group_name = String::new();
     let mut participants: Vec<String> = Vec::new();
+    let mut lid_pn: Vec<(String, String)> = Vec::new();
     let mut is_admin = false;
     let mut bot_admin = false;
     // Metadata grup hanya diambil bila perintah butuh info admin/peserta;
     // fetch bisa menggantung di sebagian grup dan memblokir balasan.
     let needs_meta = matches!(
         command.as_str(),
-        "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete"
+        "kick" | "promote" | "demote" | "add" | "antilink" | "welcome" | "antidelete" | "welcomeimg"
+            | "adminonly" | "onlyadmin" | "adminsaja"
             | "kudeta" | "antikudeta" | "cekgroup" | "infogrup" | "groupinfo"
+            | "outgroup" | "leftgroup" | "leavegroup" | "keluargrup"
+            | "del" | "delete" | "hapuspesan"
             | "hidetag" | "tagall" | "siapa" | "top" | "top5" | "toplist" | "tod" | "spin"
             | "putarbotol" | "todgame" | "sulap" | "magic" | "magictrick"
             | "werewolf" | "ww" | "wwstart" | "wwend"
+            | "wastalk" | "cekwa" | "waprofile"
     ) || plugins::extra::conv_group::COMMANDS.contains(&command.as_str())
-        || plugins::group::guard::contains_group_link(&m.body);
+        || plugins::group::guard::contains_group_link(&m.body)
+        // Penegakan anti* (antitoxic dll) bekerja pada pesan biasa,
+        // bukan command: tanpa metadata bot_admin/is_admin selalu
+        // false dan pesan pelanggar tidak pernah terhapus.
+        || (m.is_group
+            && plugins::extra::conv_group::enforcement_needs_meta(&db_dir, &chat_str))
+        // Mode admin-only: status admin pengirim harus diketahui
+        // untuk perintah apa pun di grup itu (owner selalu lolos,
+        // tidak perlu metadata hanya untuk gate ini).
+        || (m.is_group && !is_owner && state.group_settings(&chat_str).admin_only);
     if m.is_group && needs_meta {
         let meta_fetch = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             m.client.groups().fetch_metadata(&m.chat),
         )
         .await;
+        // Kegagalan fetch membuat is_admin/bot_admin false; catat
+        // supaya penegakan anti* yang gagal bisa dilacak di log.
+        match &meta_fetch {
+            Err(_) => eprintln!(
+                "[meta] fetch_metadata timeout chat={chat_str} command={command}"
+            ),
+            Ok(Err(e)) => eprintln!(
+                "[meta] fetch_metadata gagal chat={chat_str} command={command}: {e}"
+            ),
+            Ok(Ok(_)) => {}
+        }
         if let Ok(Ok(meta)) = meta_fetch {
             group_name = meta.subject.clone().unwrap_or_default();
             for p in &meta.participants {
@@ -158,12 +193,40 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
                 } else if p.jid.server == Server::Pn {
                     participants.push(p.jid.to_string());
                 }
+                // Pemetaan LID -> PN peserta (mention/reply di grup
+                // LID datang sebagai JID @lid, nomornya dari sini).
+                let pn_user = p
+                    .phone_number
+                    .as_ref()
+                    .map(|j| j.user.to_string())
+                    .or_else(|| {
+                        (p.jid.server == Server::Pn).then(|| p.jid.user.to_string())
+                    });
+                let lid_user = p
+                    .lid
+                    .as_ref()
+                    .map(|j| j.user.to_string())
+                    .or_else(|| {
+                        p.jid
+                            .server
+                            .is_lid_family()
+                            .then(|| p.jid.user.to_string())
+                    });
+                if let (Some(lid), Some(pn)) = (lid_user, pn_user) {
+                    lid_pn.push((lid, pn));
+                }
                 let p_number = p
                     .phone_number
                     .as_ref()
                     .map(|j| j.user.to_string())
                     .unwrap_or_else(|| p.jid.user.to_string());
-                if p.participant_type.is_admin() && p_number == m.sender_number {
+                // Admin bebas penegakan anti*: cocokkan nomor PN
+                // maupun LID pengirim (grup LID sender_number kosong).
+                if p.participant_type.is_admin()
+                    && ((!m.sender_number.is_empty() && p_number == m.sender_number)
+                        || (p.jid.server == m.sender.server && p.jid.user == m.sender.user)
+                        || p.lid.as_ref().map(|j| &j.user) == Some(&m.sender.user))
+                {
                     is_admin = true;
                 }
             }
@@ -181,6 +244,8 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
                     .unwrap_or_else(|| p.jid.user.to_string());
                 Some(&p_number) == own_pn.as_ref()
                     || Some(&p.jid.user.to_string()) == own_lid.as_ref()
+                    || p.lid.as_ref().map(|j| j.user.to_string()).as_ref()
+                        == own_lid.as_ref()
                     || (m.from_me && p.jid.user == m.sender.user)
             });
         }
@@ -190,18 +255,30 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
     if plugins::group::guard::check_antilink(&state, &m, is_admin, is_owner, bot_admin).await {
         return;
     }
-    // AFK: bersihkan status pengirim / beri tahu yang me-mention.
-    plugins::tools::fun::afk_hook(&state, &m, command == "afk").await;
-    // Family 100: jawaban benar dikonsumsi, bukan perintah.
-    if plugins::tools::fun::family100_hook(&state, &m).await {
-        return;
-    }
-    // Kuis conv_fun (tebak*/asahotak/dll): jawaban tanpa prefix
-    // dikonsumsi sebagai jawaban kuis yang sedang berjalan.
-    if used_prefix.is_empty()
-        && plugins::extra::conv_fun::answer_hook(&state, &m).await
-    {
-        return;
+    // Mode admin-only per grup: perintah member non-admin
+    // diabaikan diam-diam (tanpa balasan). Hook interaktif
+    // (AFK/kuis) ikut dilewati; penegakan anti* di bawah tetap
+    // jalan agar antitoxic/antilink tidak ikut mati.
+    let adminonly_blocked = adminonly_blocks(
+        m.is_group,
+        m.is_group && state.group_settings(&chat_str).admin_only,
+        is_admin,
+        is_owner,
+    );
+    if !adminonly_blocked {
+        // AFK: bersihkan status pengirim / beri tahu yang me-mention.
+        plugins::tools::fun::afk_hook(&state, &m, command == "afk").await;
+        // Family 100: jawaban benar dikonsumsi, bukan perintah.
+        if plugins::tools::fun::family100_hook(&state, &m).await {
+            return;
+        }
+        // Kuis conv_fun (tebak*/asahotak/dll): jawaban tanpa prefix
+        // dikonsumsi sebagai jawaban kuis yang sedang berjalan.
+        if used_prefix.is_empty()
+            && plugins::extra::conv_fun::answer_hook(&state, &m).await
+        {
+            return;
+        }
     }
 
     logger::log_box(
@@ -227,6 +304,7 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         bot_admin,
         group_name,
         participants,
+        lid_pn,
     };
 
     // Eval/shell owner (cabang default Asuma.js): >, =>, $
@@ -245,6 +323,11 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         return;
     }
     plugins::extra::conv_group::note_message(&ctx);
+
+    // Admin-only: non-admin berhenti di sini, diam-diam.
+    if adminonly_blocked {
+        return;
+    }
 
     match plugins::dispatch(&ctx).await {
         Ok(true) => {}
@@ -269,7 +352,21 @@ async fn handle_status(state: &AppState, m: &Msg) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_command;
+    use super::{adminonly_blocks, parse_command};
+
+    #[test]
+    fn adminonly_gate() {
+        // Grup + ON + member biasa: diblokir diam-diam.
+        assert!(adminonly_blocks(true, true, false, false));
+        // Admin grup dan owner selalu lolos.
+        assert!(!adminonly_blocks(true, true, true, false));
+        assert!(!adminonly_blocks(true, true, false, true));
+        assert!(!adminonly_blocks(true, true, true, true));
+        // Mode OFF: semua lolos.
+        assert!(!adminonly_blocks(true, false, false, false));
+        // DM tidak terpengaruh walau flag terbaca ON.
+        assert!(!adminonly_blocks(false, true, false, false));
+    }
 
     #[test]
     fn parse_prefix_dot() {

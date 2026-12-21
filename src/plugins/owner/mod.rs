@@ -4,6 +4,7 @@ pub mod ban;
 pub mod case_manager;
 pub mod eval;
 pub mod jadibot;
+pub mod listgrup;
 pub mod mode;
 pub mod owner;
 pub mod plugin;
