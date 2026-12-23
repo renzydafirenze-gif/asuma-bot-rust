@@ -34,6 +34,11 @@ pub const COMMANDS: &[&str] = &["cekdoc", "cekdokumen", "docinfo"];
 const MAX_MEDIA: usize = 64 * 1024 * 1024;
 /// Batas hasil inflate satu entri (XML metadata kecil; anti zip-bomb).
 const MAX_ENTRY_READ: u64 = 4 * 1024 * 1024;
+/// Cap anti-OOM parser arsip (BUG-AUDIT-2 H-A): header craft bisa
+/// menunjuk byte yang sama berulang-ulang, jadi nama/string per entri
+/// dan totalnya dibatasi jauh di bawah ukuran file maksimum.
+const MAX_NAME_BYTES: usize = 1024;
+const MAX_TOTAL_NAME_BYTES: usize = 1024 * 1024;
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     if !COMMANDS.contains(&ctx.command.as_str()) {
@@ -680,7 +685,7 @@ fn describe_gzip(bytes: &[u8]) -> String {
             let xlen = u16::from_le_bytes(bytes[pos..pos + 2].try_into().unwrap()) as usize;
             pos += 2 + xlen;
         }
-        if flg & 0x08 != 0 {
+        if flg & 0x08 != 0 && pos < bytes.len() {
             if let Some(end) = bytes[pos..].iter().position(|c| *c == 0) {
                 let name = String::from_utf8_lossy(&bytes[pos..pos + end]);
                 if !name.is_empty() {
@@ -748,13 +753,14 @@ pub fn parse_zip(b: &[u8]) -> Option<Vec<ZipEntry>> {
             return None;
         }
         let z64 = rd64(b, loc + 8)? as usize;
-        if !b[z64..].starts_with(b"PK\x06\x06") {
+        if !b.get(z64..).is_some_and(|s| s.starts_with(b"PK\x06\x06")) {
             return None;
         }
         count = rd64(b, z64 + 32)?;
         cd_offset = rd64(b, z64 + 48)?;
     }
     let mut entries = Vec::new();
+    let mut total_name_bytes = 0usize;
     let mut pos = cd_offset as usize;
     for _ in 0..count.min(100_000) {
         if !b.get(pos..).is_some_and(|s| s.starts_with(b"PK\x01\x02")) {
@@ -768,11 +774,21 @@ pub fn parse_zip(b: &[u8]) -> Option<Vec<ZipEntry>> {
         let extra_len = rd16(b, pos + 30)? as usize;
         let comment_len = rd16(b, pos + 32)? as usize;
         let mut local_offset = rd32(b, pos + 42)? as u64;
-        let name_bytes = b.get(pos + 46..pos + 46 + name_len)?;
-        let name = String::from_utf8_lossy(name_bytes).to_string();
+        let name_start = pos.checked_add(46)?;
+        let name_end = name_start.checked_add(name_len)?;
+        let name_bytes = b.get(name_start..name_end)?;
+        // Nama sah jauh di bawah 1 KB; potong sisanya.
+        let name = String::from_utf8_lossy(&name_bytes[..name_bytes.len().min(MAX_NAME_BYTES)])
+            .to_string();
+        total_name_bytes += name.len();
+        if total_name_bytes > MAX_TOTAL_NAME_BYTES {
+            break;
+        }
         // Extra field ZIP64 (0x0001): nilai yang 0xFFFFFFFF diganti
         // berurutan uncompressed, compressed, local offset.
-        let extra = b.get(pos + 46 + name_len..pos + 46 + name_len + extra_len);
+        let extra = name_end
+            .checked_add(extra_len)
+            .and_then(|end| b.get(name_end..end));
         if let Some(extra) = extra {
             let mut e = 0usize;
             while e + 4 <= extra.len() {
@@ -804,7 +820,7 @@ pub fn parse_zip(b: &[u8]) -> Option<Vec<ZipEntry>> {
             encrypted: flags & 1 != 0,
             local_offset,
         });
-        pos += 46 + name_len + extra_len + comment_len;
+        pos = name_end.checked_add(extra_len)?.checked_add(comment_len)?;
     }
     Some(entries)
 }
@@ -820,8 +836,8 @@ pub fn read_zip_entry(b: &[u8], entry: &ZipEntry) -> Option<Vec<u8>> {
     }
     let name_len = rd16(b, pos + 26)? as usize;
     let extra_len = rd16(b, pos + 28)? as usize;
-    let start = pos + 30 + name_len + extra_len;
-    let data = b.get(start..start + entry.compressed as usize)?;
+    let start = pos.checked_add(30)?.checked_add(name_len)?.checked_add(extra_len)?;
+    let data = b.get(start..start.checked_add(entry.compressed as usize)?)?;
     match entry.method {
         0 => Some(data.to_vec()),
         8 => {
@@ -1123,9 +1139,16 @@ pub fn apk_package_guess(manifest: &[u8]) -> Option<String> {
             let strings_start = rd32(manifest, pos + 20)? as usize;
             let utf8 = flags & 0x100 != 0;
             let mut out = Vec::new();
+            let mut seen_offsets = std::collections::HashSet::new();
+            let mut total_bytes = 0usize;
             for i in 0..count.min(4096) {
                 let off = rd32(manifest, pos + header_size + i * 4)? as usize;
-                let start = pos + strings_start + off;
+                // Offset duplikat = string yang sama; jangan salin ulang
+                // (4096 offset ke string 3,9 MB = ~16 GB sebelum fix ini).
+                if !seen_offsets.insert(off) {
+                    continue;
+                }
+                let start = pos.checked_add(strings_start)?.checked_add(off)?;
                 let s = if utf8 {
                     // Panjang UTF-16 lalu UTF-8 (1-2 byte varint), lalu bytes.
                     let mut p = start;
@@ -1133,7 +1156,10 @@ pub fn apk_package_guess(manifest: &[u8]) -> Option<String> {
                         let first = *manifest.get(p)?;
                         p += if first & 0x80 != 0 { 2 } else { 1 };
                     }
-                    let end = manifest[p..].iter().position(|c| *c == 0)? + p;
+                    // Cap panjang string: package name sah jauh di bawah 1 KB.
+                    let scan_end = p.saturating_add(MAX_NAME_BYTES).min(manifest.len());
+                    let scan = manifest.get(p..scan_end)?;
+                    let end = scan.iter().position(|c| *c == 0)? + p;
                     String::from_utf8_lossy(&manifest[p..end]).to_string()
                 } else {
                     let mut p = start;
@@ -1151,11 +1177,15 @@ pub fn apk_package_guess(manifest: &[u8]) -> Option<String> {
                         .collect();
                     String::from_utf16_lossy(&units)
                 };
+                total_bytes += s.len();
+                if total_bytes > MAX_TOTAL_NAME_BYTES {
+                    break;
+                }
                 out.push(s);
             }
             break out;
         }
-        pos += chunk_size;
+        pos = pos.checked_add(chunk_size)?;
         if pos >= manifest.len() {
             return None;
         }
@@ -1316,6 +1346,7 @@ pub fn parse_rar(b: &[u8]) -> Option<Vec<(String, u64)>> {
 
 fn parse_rar4(b: &[u8]) -> Option<Vec<(String, u64)>> {
     let mut entries = Vec::new();
+    let mut total_name_bytes = 0usize;
     let mut pos = 7usize; // signature
     while pos + 7 <= b.len() && entries.len() < 100_000 {
         let head_type = b[pos + 2];
@@ -1343,17 +1374,28 @@ fn parse_rar4(b: &[u8]) -> Option<Vec<(String, u64)>> {
                 let _ = high_pack;
                 name_off = pos + 40;
             }
-            let name_bytes = b.get(name_off..name_off + name_size)?;
+            // Nama harus muat di dalam header-nya sendiri; header
+            // berulang 32 byte dengan name_size=0xFFFF menunjuk byte
+            // yang sama 100.000x = ~6,5 GB sebelum fix ini.
+            let name_end = name_off.checked_add(name_size)?;
+            if name_size > MAX_NAME_BYTES || name_end > pos.checked_add(head_size)? {
+                break;
+            }
+            let name_bytes = b.get(name_off..name_end)?;
             // Nama Unicode RAR4 dipisah NUL; ambil bagian ASCII.
             let ascii = name_bytes.split(|c| *c == 0).next().unwrap_or(name_bytes);
             let name = String::from_utf8_lossy(ascii).replace('\\', "/");
             if flags & 0x0200 == 0 {
                 // Bukan lanjutan split-volume.
+                total_name_bytes += name.len();
+                if total_name_bytes > MAX_TOTAL_NAME_BYTES {
+                    break;
+                }
                 entries.push((name, unp));
             }
-            pos += head_size + pack as usize;
+            pos = pos.checked_add(head_size)?.checked_add(pack as usize)?;
         } else {
-            pos += head_size + add_size;
+            pos = pos.checked_add(head_size)?.checked_add(add_size)?;
         }
     }
     if entries.is_empty() {
@@ -1383,6 +1425,7 @@ fn rar5_vint(b: &[u8], pos: &mut usize) -> Option<u64> {
 
 fn parse_rar5(b: &[u8]) -> Option<Vec<(String, u64)>> {
     let mut entries = Vec::new();
+    let mut total_name_bytes = 0usize;
     let mut pos = 8usize; // signature
     while pos + 4 < b.len() && entries.len() < 100_000 {
         pos += 4; // header CRC32
@@ -1411,11 +1454,27 @@ fn parse_rar5(b: &[u8]) -> Option<Vec<(String, u64)>> {
             rar5_vint(b, &mut pos)?; // compression info
             rar5_vint(b, &mut pos)?; // host OS
             let name_len = rar5_vint(b, &mut pos)? as usize;
-            let name_bytes = b.get(pos..pos + name_len)?;
+            // Nama harus muat di sisa header; tolak header bohong.
+            let header_end = header_start.checked_add(header_size)?;
+            let name_end = pos.checked_add(name_len)?;
+            if name_len > MAX_NAME_BYTES || name_end > header_end {
+                break;
+            }
+            let name_bytes = b.get(pos..name_end)?;
             let name = String::from_utf8_lossy(name_bytes).replace('\\', "/");
+            total_name_bytes += name.len();
+            if total_name_bytes > MAX_TOTAL_NAME_BYTES {
+                break;
+            }
             entries.push((name, unpacked));
         }
-        pos = header_start + header_size + data_size as usize;
+        let next = header_start
+            .checked_add(header_size)?
+            .checked_add(data_size as usize)?;
+        if next <= pos {
+            break; // header_size 0 / mundur: hindari loop tak berujung
+        }
+        pos = next;
     }
     if entries.is_empty() {
         None
@@ -1507,7 +1566,10 @@ pub fn parse_7z_names(b: &[u8]) -> Result<Vec<String>, &'static str> {
                             }
                             return Ok(names);
                         }
-                        q += size;
+                        q = match q.checked_add(size) {
+                            Some(v) => v,
+                            None => break,
+                        };
                     }
                 }
             }
@@ -1851,6 +1913,79 @@ mod tests {
         assert!(text.contains("Kode DEX: 2 file"), "{text}");
         assert!(text.contains("arm64-v8a"), "{text}");
         assert!(text.contains("META-INF/CERT.RSA"), "{text}");
+    }
+
+
+    #[test]
+    fn parser_craft_tidak_oom() {
+        // Regresi BUG-AUDIT-2 H-A: header bohong tidak boleh memicu
+        // alokasi jauh melebihi ukuran file.
+        // RAR4: header 32 byte berulang, name_size=0xFFFF menunjuk
+        // byte yang sama (dulu 100.000 x 64 KB).
+        let mut rar = Vec::new();
+        rar.extend_from_slice(b"Rar!\x1A\x07\x00");
+        let mut fh = vec![0u8; 32];
+        fh[2] = 0x74;
+        fh[5..7].copy_from_slice(&32u16.to_le_bytes());
+        fh[26..28].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        for _ in 0..1000 {
+            rar.extend_from_slice(&fh);
+        }
+        rar.extend_from_slice(&[b'A'; 65_536]);
+        assert!(parse_rar(&rar).is_none());
+
+        // RAR5: name_len raksasa di header kecil.
+        let mut rar5 = Vec::new();
+        rar5.extend_from_slice(b"Rar!\x1A\x07\x01\x00");
+        rar5.extend_from_slice(&0u32.to_le_bytes()); // crc
+        let body: &[u8] = &[
+            2, 0, // type=file, flags
+            0, 1, 0, // file_flags, unpacked, attributes
+            0, 0, // compression, host OS
+            0xFF, 0xFF, 0x03, // name_len vint = 65535
+        ];
+        rar5.push(body.len() as u8); // header_size
+        rar5.extend_from_slice(body);
+        rar5.extend_from_slice(&[b'A'; 65_536]);
+        assert!(parse_rar(&rar5).is_none());
+
+        // APK string pool UTF-8: 4096 offset semua menunjuk string
+        // yang sama (dulu ~16 GB salinan untuk string 3,9 MB).
+        let build_pool = |pool_data: &[u8]| -> Vec<u8> {
+            let header_size = 28usize;
+            let count = 4096usize;
+            let strings_start = header_size + count * 4;
+            let chunk_size = strings_start + pool_data.len();
+            let mut m = Vec::new();
+            m.extend_from_slice(&0x0003u16.to_le_bytes());
+            m.extend_from_slice(&8u16.to_le_bytes());
+            m.extend_from_slice(&((8 + chunk_size) as u32).to_le_bytes());
+            m.extend_from_slice(&0x0001u16.to_le_bytes());
+            m.extend_from_slice(&(header_size as u16).to_le_bytes());
+            m.extend_from_slice(&(chunk_size as u32).to_le_bytes());
+            m.extend_from_slice(&(count as u32).to_le_bytes());
+            m.extend_from_slice(&0u32.to_le_bytes());
+            m.extend_from_slice(&0x100u32.to_le_bytes()); // flags UTF-8
+            m.extend_from_slice(&(strings_start as u32).to_le_bytes());
+            m.extend_from_slice(&0u32.to_le_bytes());
+            for _ in 0..count {
+                m.extend_from_slice(&0u32.to_le_bytes()); // semua offset 0
+            }
+            m.extend_from_slice(pool_data);
+            m
+        };
+        // String sah + offset duplikat: tetap terbaca sekali.
+        let mut pool = vec![15u8, 15];
+        pool.extend_from_slice(b"com.renzy.asuma\0");
+        assert_eq!(
+            apk_package_guess(&build_pool(&pool)).as_deref(),
+            Some("com.renzy.asuma")
+        );
+        // String raksasa tanpa NUL dalam cap: ditolak, bukan disalin.
+        let mut pool = vec![0xFFu8, 0xFF, 0xFF, 0xFF];
+        pool.extend_from_slice(&[b'a'; 100_000]);
+        pool.push(0);
+        assert!(apk_package_guess(&build_pool(&pool)).is_none());
     }
 
     #[test]

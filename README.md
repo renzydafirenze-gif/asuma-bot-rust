@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=6,11,20&height=220&section=header&text=AsumaMD%20Rust&fontSize=70&fontColor=fff&animation=fadeIn&fontAlignY=38&desc=Asuma%20Multi%20Device%20WhatsApp%20Bot%20%E2%80%94%20Rust%20Edition&descAlignY=58&descSize=20" width="100%"/>
+<img src="https://capsule-render.vercel.app/api?type=waving&color=gradient&customColorList=2,3,5&height=220&section=header&text=AsumaMD%20Rust&fontSize=70&fontColor=fff&animation=fadeIn&fontAlignY=38&desc=Asuma%20Multi%20Device%20WhatsApp%20Bot%20%E2%80%94%20Rust%20Edition&descAlignY=58&descSize=20" width="100%"/>
 
 [![Rust](https://img.shields.io/badge/Rust-Edition%202021-orange?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![whatsapp-rust](https://img.shields.io/badge/whatsapp--rust-v0.9-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](https://crates.io/crates/whatsapp-rust)
