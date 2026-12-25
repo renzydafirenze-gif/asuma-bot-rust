@@ -79,6 +79,7 @@ const TOOLS: &[Row] = &[
     (".anime", ".anime <judul>", "Info anime AniList (trending/jadwal)"),
     (".crypto", ".crypto <simbol>", "Harga crypto CoinGecko (alias: .kripto, top)"),
     (".hotnews", ".hotnews", "Headline berita Indonesia terkini"),
+    (".saham", ".saham <kode>", "Harga saham IDX Yahoo Finance (alias: .stock .ihsg, top)"),
     (".vs", ".vs <soc1> vs <soc2>", "Banding skor SoC + kesimpulan (alias: .vssoc)"),
     (".mcs", ".mcs [bedrock] <host>[:port]", "Status server Minecraft: player, MOTD, versi (alias: .mcserver .cekserver)"),
 ];

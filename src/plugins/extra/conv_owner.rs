@@ -102,7 +102,7 @@ pub const COMMANDS: &[&str] = &[
     "block", "unblock", "checkban",
     "arsip", "unarsip", "baca", "mutechat", "unmutechat",
     "pinchat", "unpinchat", "savekontak",
-    "join", "leave", "hapusgrup", "buatgrup",
+    "join", "leave", "hapusgrup", "buatgrup", "creategc",
     "buatsaluran", "hapussaluran",
     "colongpp", "getpp", "sprem",
     "swgc", "swgcall", "swgcv2", "swgcv2all",
@@ -242,7 +242,7 @@ const OWNER_COMMANDS: &[&str] = &[
     "block", "unblock", "checkban",
     "arsip", "unarsip", "baca", "mutechat", "unmutechat",
     "pinchat", "unpinchat", "savekontak",
-    "join", "leave", "hapusgrup", "buatgrup", "buatsaluran", "hapussaluran",
+    "join", "leave", "hapusgrup", "buatgrup", "creategc", "buatsaluran", "hapussaluran",
     "colongpp", "getpp", "sprem",
     "swgc", "swgcall", "swgcv2", "swgcv2all",
     "upch", "ptvch", "ptvchanel", "ptvstory",
@@ -773,7 +773,7 @@ async fn dispatch(ctx: &Ctx) -> anyhow::Result<()> {
             chat_action(ctx).await
         }
         "savekontak" => savekontak(ctx).await,
-        "join" | "leave" | "hapusgrup" | "buatgrup" => group_cmd(ctx).await,
+        "join" | "leave" | "hapusgrup" | "buatgrup" | "creategc" => group_cmd(ctx).await,
         "buatsaluran" | "hapussaluran" => channel_cmd(ctx).await,
         "colongpp" | "getpp" => getpp(ctx).await,
         "sprem" => sprem(ctx).await,
@@ -2665,20 +2665,37 @@ async fn group_cmd(ctx: &Ctx) -> anyhow::Result<()> {
                 .collect::<Vec<_>>()
                 .join(" ");
             if name.trim().is_empty() {
-                return ctx.reply("❌ Format: .buatgrup <nama grup> [@user]").await;
+                return ctx.reply("❌ Format: .creategc <nama grup> [@user]").await;
             }
             let mut opts = GroupCreateOptions::new(name.trim().to_string());
+            // Pembuat perintah otomatis ikut masuk grup.
+            if !ctx.m.sender_number.is_empty() {
+                if let Ok(j) = format!("{}@s.whatsapp.net", ctx.m.sender_number).parse::<Jid>() {
+                    opts.participants.push(GroupParticipantOptions::new(j));
+                }
+            }
             for m in &ctx.m.mentioned_jid {
                 if let Ok(j) = m.parse::<Jid>() {
-                    opts.participants.push(GroupParticipantOptions::new(j));
+                    if !opts.participants.iter().any(|p| p.jid == j) {
+                        opts.participants.push(GroupParticipantOptions::new(j));
+                    }
                 }
             }
             match ctx.client().groups().create_group(opts).await {
                 Ok(result) => {
+                    let gid = result.metadata.id.clone();
+                    let link = ctx
+                        .client()
+                        .groups()
+                        .get_invite_link(gid.clone(), false)
+                        .await
+                        .map(|l| format!("\nLink: {l}"))
+                        .unwrap_or_default();
                     ctx.reply(format!(
-                        "✅ Grup *{}* dibuat.\nID: {}",
+                        "✅ Grup *{}* dibuat.\nID: {}{}",
                         name.trim(),
-                        result.metadata.id
+                        gid,
+                        link
                     ))
                     .await
                 }

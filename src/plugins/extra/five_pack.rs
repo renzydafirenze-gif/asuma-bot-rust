@@ -29,6 +29,7 @@ pub const COMMANDS: &[&str] = &[
     "menfess", "menfes", "menfesslog",
     "anime", "animesearch", "infoanime",
     "crypto", "kripto", "coin",
+    "saham", "stock", "ihsg",
     "hotnews", "beritahot", "trendingnews",
 ];
 
@@ -46,6 +47,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
         "menfesslog" => menfess_log(ctx).await?,
         "anime" | "animesearch" | "infoanime" => anime(ctx).await?,
         "crypto" | "kripto" | "coin" => crypto(ctx).await?,
+        "saham" | "stock" | "ihsg" => saham(ctx).await?,
         "hotnews" | "beritahot" | "trendingnews" => hotnews(ctx).await?,
         _ => return Ok(false),
     }
@@ -1034,7 +1036,323 @@ async fn hotnews(ctx: &Ctx) -> anyhow::Result<()> {
     ctx.reply(text).await
 }
 
+
+// ---------------------------------------------------------------------------
+// .saham — harga saham IDX via Yahoo Finance chart API (tanpa key)
+// ---------------------------------------------------------------------------
+
+async fn yahoo_chart(symbol: &str) -> anyhow::Result<Value> {
+    let url = format!(
+        "https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1mo&interval=1d",
+        url_encode(symbol)
+    );
+    let resp = scrape::http_client(20)?
+        .get(&url)
+        .header("User-Agent", UA)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| anyhow::anyhow!("gagal menghubungi Yahoo Finance ({e})"))?;
+    let status = resp.status();
+    if status.as_u16() == 429 {
+        anyhow::bail!("Yahoo Finance rate limit (429), tunggu sebentar lalu coba lagi");
+    }
+    if !status.is_success() {
+        anyhow::bail!("Yahoo Finance menjawab {status}");
+    }
+    let body: Value = resp.json().await.map_err(|_| anyhow::anyhow!("respons Yahoo tidak valid"))?;
+    let result = &body["chart"]["result"][0];
+    if result.is_null() {
+        anyhow::bail!("simbol tidak ditemukan");
+    }
+    Ok(result.clone())
+}
+
+/// Penutupan sesi sebelumnya, buat hitung perubahan harian.
+/// JANGAN pakai meta.chartPreviousClose: untuk range=1mo itu harga
+/// sebelum awal jendela chart (~sebulan lalu), bukan kemarin, jadi
+/// persen "hari ini" jadi persen sebulan. Ambil close kedua terakhir
+/// dari candle harian; chartPreviousClose cuma fallback kalau candle
+/// kurang dari dua.
+fn saham_prev_close(r: &Value, price: f64) -> f64 {
+    let closes: Vec<f64> = r["indicators"]["quote"][0]["close"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|c| c.as_f64()).collect())
+        .unwrap_or_default();
+    if closes.len() >= 2 {
+        return closes[closes.len() - 2];
+    }
+    r["meta"]["previousClose"]
+        .as_f64()
+        .or_else(|| r["meta"]["chartPreviousClose"].as_f64())
+        .unwrap_or(price)
+}
+
+pub fn format_saham(symbol: &str, r: &Value) -> String {
+    let meta = &r["meta"];
+    let name = meta["longName"].as_str().or_else(|| meta["shortName"].as_str()).unwrap_or(symbol);
+    let price = meta["regularMarketPrice"].as_f64().unwrap_or(0.0);
+    let prev = saham_prev_close(r, price);
+    let change = price - prev;
+    let pct = if prev != 0.0 { change / prev * 100.0 } else { 0.0 };
+    let arrow = if change >= 0.0 { "🟢📈" } else { "🔴📉" };
+    let mut text = format!("📊 *{name}* ({symbol})\n\n💵 Harga: Rp{}", thousands(price, 0));
+    text += &format!("\n{arrow} Hari ini: {:+} ({:+.2}%)", change as i64, pct);
+    if let (Some(hi), Some(lo)) = (meta["regularMarketDayHigh"].as_f64(), meta["regularMarketDayLow"].as_f64()) {
+        text += &format!("\n🔺 Tertinggi: Rp{} · 🔻 Terendah: Rp{}", thousands(hi, 0), thousands(lo, 0));
+    }
+    if let Some(vol) = meta["regularMarketVolume"].as_f64() {
+        if vol > 0.0 {
+            text += &format!("\n📦 Volume: {} lembar", thousands(vol, 0));
+        }
+    }
+    if let (Some(hi52), Some(lo52)) = (meta["fiftyTwoWeekHigh"].as_f64(), meta["fiftyTwoWeekLow"].as_f64()) {
+        text += &format!("\n🗓️ 52 minggu: Rp{} – Rp{}", thousands(lo52, 0), thousands(hi52, 0));
+    }
+    // Riwayat 5 hari terakhir dari indikator.
+    let closes = r["indicators"]["quote"][0]["close"].as_array();
+    let stamps = r["timestamp"].as_array();
+    if let (Some(closes), Some(stamps)) = (closes, stamps) {
+        let mut lines = Vec::new();
+        for (t, c) in stamps.iter().zip(closes.iter()) {
+            if let (Some(t), Some(c)) = (t.as_i64(), c.as_f64()) {
+                let offset = chrono::FixedOffset::east_opt(7 * 3600).expect("offset WIB valid");
+                if let Some(dt) = chrono::DateTime::from_timestamp(t, 0) {
+                    lines.push(format!("{} Rp{}", dt.with_timezone(&offset).format("%d/%m"), thousands(c, 0)));
+                }
+            }
+        }
+        if !lines.is_empty() {
+            // Cuma 5 hari terakhir; candle 1 bulan ada ~22 baris.
+            let last5 = &lines[lines.len().saturating_sub(5)..];
+            text += &format!("\n\n🕐 Terakhir: {}", last5.join(" · "));
+        }
+    }
+    if let Some(t) = meta["regularMarketTime"].as_i64() {
+        text += &format!("\n\n_{} WIB · Yahoo Finance (delay ±15 menit)_", wib_string(t));
+    }
+    text
+}
+
+
+/// Render chart garis harga 1 bulan jadi PNG (800x450), gaya gelap.
+pub fn render_saham_chart(symbol: &str, r: &Value) -> Option<Vec<u8>> {
+    use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
+    use image::{ImageBuffer, Rgba};
+
+    let closes: Vec<f64> = r["indicators"]["quote"][0]["close"]
+        .as_array()?
+        .iter()
+        .filter_map(|c| c.as_f64())
+        .collect();
+    if closes.len() < 2 {
+        return None;
+    }
+    let stamps: Vec<i64> = r["timestamp"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|t| t.as_i64()).collect())
+        .unwrap_or_default();
+
+    let (w, h) = (800u32, 450u32);
+    let bg = Rgba([13u8, 17, 23, 255]);
+    let grid = Rgba([48u8, 54, 61, 255]);
+    let up = closes[closes.len() - 1] >= closes[0];
+    let line_col = if up { Rgba([46u8, 204, 113, 255]) } else { Rgba([231u8, 76, 60, 255]) };
+    let fill_col = if up { Rgba([46u8, 204, 113, 60]) } else { Rgba([231u8, 76, 60, 60]) };
+    let white = Rgba([240u8, 246, 252, 255]);
+    let gray = Rgba([139u8, 148, 158, 255]);
+
+    let mut img = ImageBuffer::from_pixel(w, h, bg);
+    let (pad_l, pad_r, pad_t, pad_b) = (90f32, 30f32, 70f32, 50f32);
+    let cw = w as f32 - pad_l - pad_r;
+    let ch = h as f32 - pad_t - pad_b;
+    let min = closes.iter().cloned().fold(f64::INFINITY, f64::min);
+    let max = closes.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+    let span = if (max - min).abs() < f64::EPSILON { 1.0 } else { max - min };
+    let (lo, hi) = (min - span * 0.08, max + span * 0.08);
+    let x_of = |i: usize| pad_l + cw * i as f32 / (closes.len() - 1) as f32;
+    let y_of = |v: f64| pad_t + ch * (1.0 - ((v - lo) / (hi - lo)) as f32);
+
+    // Grid horizontal 4 garis.
+    for g in 0..=4 {
+        let y = pad_t + ch * g as f32 / 4.0;
+        for x in pad_l as u32..(w as f32 - pad_r) as u32 {
+            img.put_pixel(x, y as u32, grid);
+        }
+    }
+    // Area fill di bawah garis.
+    for i in 0..closes.len() - 1 {
+        let (x0, x1) = (x_of(i), x_of(i + 1));
+        let (y0, y1) = (y_of(closes[i]), y_of(closes[i + 1]));
+        let steps = ((x1 - x0).abs() as u32).max(1);
+        for st in 0..=steps {
+            let t = st as f32 / steps as f32;
+            let x = (x0 + (x1 - x0) * t) as u32;
+            let y = y0 + (y1 - y0) * t;
+            for yy in y as u32..(pad_t + ch) as u32 {
+                if x < w && yy < h {
+                    let p = img.get_pixel_mut(x, yy);
+                    let a = fill_col[3] as f32 / 255.0;
+                    for c in 0..3 {
+                        p[c] = (fill_col[c] as f32 * a + p[c] as f32 * (1.0 - a)) as u8;
+                    }
+                }
+            }
+        }
+    }
+    // Garis harga (tebal 3px).
+    for i in 0..closes.len() - 1 {
+        let (x0, y0) = (x_of(i), y_of(closes[i]));
+        let (x1, y1) = (x_of(i + 1), y_of(closes[i + 1]));
+        let steps = ((x1 - x0).abs().max((y1 - y0).abs()) as u32).max(1) * 2;
+        for st in 0..=steps {
+            let t = st as f32 / steps as f32;
+            let x = x0 + (x1 - x0) * t;
+            let y = y0 + (y1 - y0) * t;
+            for dx in -1i32..=1 {
+                for dy in -1i32..=1 {
+                    let (px, py) = (x as i32 + dx, y as i32 + dy);
+                    if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                        img.put_pixel(px as u32, py as u32, line_col);
+                    }
+                }
+            }
+        }
+    }
+    // Titik terakhir.
+    let (lx, ly) = (x_of(closes.len() - 1), y_of(closes[closes.len() - 1]));
+    for dx in -5i32..=5 {
+        for dy in -5i32..=5 {
+            if dx * dx + dy * dy <= 25 {
+                let (px, py) = (lx as i32 + dx, ly as i32 + dy);
+                if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h {
+                    img.put_pixel(px as u32, py as u32, white);
+                }
+            }
+        }
+    }
+
+    // Teks: judul, harga, label sumbu.
+    let font = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]
+        .iter()
+        .find_map(|path| std::fs::read(path).ok().and_then(|b| FontVec::try_from_vec(b).ok()));
+    if let Some(font) = font {
+        let draw = |img: &mut ImageBuffer<Rgba<u8>, Vec<u8>>, text: &str, x: f32, y: f32, size: f32, col: Rgba<u8>| {
+            let scale = PxScale::from(size);
+            let scaled = font.as_scaled(scale);
+            let mut cx = x;
+            for c in text.chars() {
+                let gid = font.glyph_id(c);
+                if let Some(outline) = scaled.outline_glyph(gid.with_scale_and_position(scale, ab_glyph::point(cx, y))) {
+                    let bounds = outline.px_bounds();
+                    outline.draw(|gx, gy, cov| {
+                        let px = bounds.min.x as i32 + gx as i32;
+                        let py = bounds.min.y as i32 + gy as i32;
+                        if px >= 0 && py >= 0 && (px as u32) < w && (py as u32) < h && cov > 0.05 {
+                            let p = img.get_pixel_mut(px as u32, py as u32);
+                            for ch_i in 0..3 {
+                                p[ch_i] = (col[ch_i] as f32 * cov + p[ch_i] as f32 * (1.0 - cov)) as u8;
+                            }
+                        }
+                    });
+                }
+                cx += scaled.h_advance(gid);
+            }
+        };
+        let meta = &r["meta"];
+        let name = meta["longName"].as_str().or_else(|| meta["shortName"].as_str()).unwrap_or(symbol);
+        let price = meta["regularMarketPrice"].as_f64().unwrap_or(closes[closes.len() - 1]);
+        let prev = saham_prev_close(r, price);
+        let pct = if prev != 0.0 { (price - prev) / prev * 100.0 } else { 0.0 };
+        draw(&mut img, &format!("{symbol}  Rp{}", thousands(price, 0)), pad_l, 38.0, 30.0, white);
+        draw(&mut img, &format!("{name}  {:+.2}% hari ini  |  1 bulan", pct), pad_l, 62.0, 17.0, gray);
+        for g in 0..=4 {
+            let v = hi - (hi - lo) * g as f64 / 4.0;
+            let y = pad_t + ch * g as f32 / 4.0;
+            draw(&mut img, &thousands(v, 0), 8.0, y + 5.0, 15.0, gray);
+        }
+        if stamps.len() >= 2 {
+            let fmt = |t: i64| {
+                let offset = chrono::FixedOffset::east_opt(7 * 3600).expect("offset WIB valid");
+                chrono::DateTime::from_timestamp(t, 0)
+                    .map(|dt| dt.with_timezone(&offset).format("%d %b").to_string())
+                    .unwrap_or_default()
+            };
+            draw(&mut img, &fmt(stamps[0]), pad_l, h as f32 - 18.0, 15.0, gray);
+            draw(&mut img, &fmt(stamps[stamps.len() - 1]), w as f32 - pad_r - 70.0, h as f32 - 18.0, 15.0, gray);
+        }
+    }
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .ok()?;
+    Some(png)
+}
+
+async fn saham(ctx: &Ctx) -> anyhow::Result<()> {
+
+    let p = &ctx.used_prefix;
+    let arg = ctx.text.trim().to_uppercase();
+    if arg.is_empty() || arg == "IHSG" {
+        // Tanpa argumen / .ihsg: indeks IHSG.
+        return match yahoo_chart("^JKSE").await {
+            Ok(r) => {
+                let text = format_saham("IHSG", &r);
+                if let Some(png) = render_saham_chart("IHSG", &r) {
+                    if setup::send_image(ctx.client(), ctx.chat(), png, Some(&text)).await.is_ok() {
+                        return Ok(());
+                    }
+                }
+                ctx.reply(text).await
+            }
+            Err(e) => ctx.reply(format!("❌ {e}")).await,
+        };
+    }
+    if arg == "TOP" {
+        let mut text = "📊 *SAHAM BLUE CHIP IDX*\n".to_string();
+        for sym in ["BBCA", "BBRI", "BMRI", "TLKM", "ASII", "UNVR", "ICBP", "GOTO"] {
+            match yahoo_chart(&format!("{sym}.JK")).await {
+                Ok(r) => {
+                    let meta = &r["meta"];
+                    let price = meta["regularMarketPrice"].as_f64().unwrap_or(0.0);
+                    let prev = saham_prev_close(&r, price);
+                    let pct = if prev != 0.0 { (price - prev) / prev * 100.0 } else { 0.0 };
+                    let arrow = if pct >= 0.0 { "🟢" } else { "🔴" };
+                    text += &format!("\n*{sym}* Rp{} {arrow} {:+.2}%", thousands(price, 0), pct);
+                }
+                Err(_) => text += &format!("\n*{sym}* gagal diambil"),
+            }
+        }
+        text += &format!("\n\n_{} WIB · Yahoo Finance_", wib_string(now_unix()));
+        return ctx.reply(text).await;
+    }
+    // Simbol polos 4 huruf = saham IDX; yang sudah ada titik/indeks dipakai apa adanya.
+    let symbol = if arg.contains('.') || arg.starts_with('^') {
+        arg.clone()
+    } else if arg.chars().all(|c| c.is_ascii_alphanumeric()) && arg.len() <= 6 {
+        format!("{arg}.JK")
+    } else {
+        return ctx.reply(format!("📊 *SAHAM*\n\n`{p}saham <kode>` — contoh: `{p}saham BBCA`\n`{p}saham top` — blue chip IDX\n`{p}ihsg` — indeks IHSG")).await;
+    };
+    match yahoo_chart(&symbol).await {
+        Ok(r) => {
+            let text = format_saham(&arg, &r);
+            if let Some(png) = render_saham_chart(&arg, &r) {
+                if setup::send_image(ctx.client(), ctx.chat(), png, Some(&text)).await.is_ok() {
+                    return Ok(());
+                }
+            }
+            ctx.reply(text).await
+        }
+        Err(e) => ctx.reply(format!("❌ Saham {arg}: {e}. Kode IDX contohnya BBCA, BBRI, TLKM.")).await,
+    }
+}
+
 #[cfg(test)]
+
 mod tests {
     use super::*;
 
@@ -1150,6 +1468,54 @@ mod tests {
         assert_eq!(format_usd(0.5), "$0.5000");
         assert_eq!(thousands(840099875.0, 0), "840.099.875");
         assert_eq!(thousands(-1234.5, 2), "-1.234,50");
+    }
+
+    #[test]
+    fn saham_format() {
+        let r = json!({
+            "meta": {"longName": "PT Bank Central Asia Tbk", "regularMarketPrice": 5950.0,
+                     "chartPreviousClose": 5975.0, "regularMarketDayHigh": 6050.0,
+                     "regularMarketDayLow": 5950.0, "regularMarketVolume": 97035900.0,
+                     "fiftyTwoWeekHigh": 8175.0, "fiftyTwoWeekLow": 4740.0,
+                     "regularMarketTime": 1798017295},
+            "timestamp": [1797991200],
+            "indicators": {"quote": [{"close": [5950.0]}]}
+        });
+        let text = format_saham("BBCA", &r);
+        assert!(text.contains("Bank Central Asia"));
+        assert!(text.contains("Rp5.950"));
+        assert!(text.contains("-25"));
+        assert!(text.contains("97.035.900"));
+    }
+
+    #[test]
+    fn saham_persen_harian_bukan_sebulan() {
+        // chartPreviousClose (5600) = harga sebelum jendela 1 bulan.
+        // Perubahan harian harus dari close kemarin (5900): +50, bukan +350.
+        let r = json!({
+            "meta": {"longName": "PT Bank Central Asia Tbk", "regularMarketPrice": 5950.0,
+                     "chartPreviousClose": 5600.0, "regularMarketTime": 1798017295},
+            "timestamp": [1797840000, 1797926400, 1798012800],
+            "indicators": {"quote": [{"close": [5600.0, 5900.0, 5950.0]}]}
+        });
+        let text = format_saham("BBCA", &r);
+        assert!(text.contains("+50"), "harus +50 dari close kemarin: {text}");
+        assert!(!text.contains("+350"), "tidak boleh +350 dari sebulan lalu: {text}");
+    }
+
+    #[test]
+    fn saham_chart_png() {
+        let closes: Vec<f64> = (0..23).map(|i| 5600.0 + i as f64 * 15.0).collect();
+        let stamps: Vec<i64> = (0..23).map(|i| 1797000000 + i * 86400).collect();
+        let r = json!({
+            "meta": {"longName": "PT Bank Central Asia Tbk", "regularMarketPrice": 5950.0,
+                     "chartPreviousClose": 5975.0},
+            "timestamp": stamps,
+            "indicators": {"quote": [{"close": closes}]}
+        });
+        let png = render_saham_chart("BBCA", &r).expect("chart harus jadi");
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        assert!(png.len() > 5000);
     }
 
     #[test]
