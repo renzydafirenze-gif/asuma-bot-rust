@@ -140,10 +140,17 @@ fn decode_animated_webp(bytes: &[u8]) -> anyhow::Result<(u32, u32, Vec<(Vec<u8>,
     let buf_size = dec
         .output_buffer_size()
         .ok_or_else(|| anyhow::anyhow!("ukuran frame WebP tidak diketahui"))?;
+    // Budget kumulatif frame RGBA: stiker solid-color kecil bisa
+    // memaksa alokasi puluhan GB (4096x4096x600 frame).
+    let frame_bytes = (w as u64) * (h as u64) * 4;
+    if frame_bytes > 256 * 1024 * 1024 {
+        anyhow::bail!("frame stiker terlalu besar: {w}x{h}");
+    }
+    let max_frames_by_budget = ((256 * 1024 * 1024) / frame_bytes.max(1)) as usize;
     let has_alpha = dec.has_alpha();
     let mut frames: Vec<(Vec<u8>, u32)> = Vec::new();
     let mut total_ms: u64 = 0;
-    while frames.len() < MAX_FRAMES && total_ms < MAX_DURATION_MS {
+    while frames.len() < MAX_FRAMES.min(max_frames_by_budget) && total_ms < MAX_DURATION_MS {
         let mut buf = vec![0u8; buf_size];
         match dec.read_frame(&mut buf) {
             Ok(duration_ms) => {

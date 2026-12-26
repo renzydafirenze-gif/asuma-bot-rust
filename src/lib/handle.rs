@@ -187,6 +187,9 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         }
         if let Ok(Ok(meta)) = meta_fetch {
             group_name = meta.subject.clone().unwrap_or_default();
+            if !group_name.is_empty() {
+                state.group_names.lock().unwrap().insert(chat_str.clone(), group_name.clone());
+            }
             for p in &meta.participants {
                 if let Some(pn) = &p.phone_number {
                     participants.push(pn.to_string());
@@ -281,6 +284,37 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         }
     }
 
+    // Nama grup buat log: metadata command ini, else cache,
+    // else ID grup; sekalian fetch di latar biar pesan
+    // berikutnya namanya ketahuan.
+    if m.is_group && group_name.is_empty() {
+        let cached = state.group_names.lock().unwrap().get(&chat_str).cloned();
+        match cached {
+            Some(name) if !name.is_empty() => group_name = name,
+            Some(_) => {}
+            None => {
+                state.group_names.lock().unwrap().insert(chat_str.clone(), String::new());
+                let st = state.clone();
+                let client = m.client.clone();
+                let chat = m.chat.clone();
+                let key = chat_str.clone();
+                tokio::spawn(async move {
+                    if let Ok(Ok(meta)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        client.groups().fetch_metadata(&chat),
+                    ).await {
+                        if let Some(subject) = meta.subject.filter(|s| !s.is_empty()) {
+                            st.group_names.lock().unwrap().insert(key, subject);
+                        }
+                    }
+                });
+            }
+        }
+        if group_name.is_empty() {
+            group_name = chat_str.clone();
+        }
+    }
+
     logger::log_box(
         if m.is_group { "PESAN GRUP" } else { "PESAN PRIVAT" },
         &[
@@ -329,8 +363,51 @@ pub async fn handle_message(state: AppState, ctx: MessageContext) {
         return;
     }
 
+    // OSINT pack khusus premium (order Renzy 2026-12-26).
+    // .menuosint tetap boleh dilihat semua orang buat upsell.
+    if !ctx.is_prem
+        && command != "menuosint"
+        && plugins::extra::osint_pack::COMMANDS.contains(&command.as_str())
+    {
+        let _ = ctx
+            .reply(
+                "🔒 *Fitur Premium*\n\nPaket OSINT (.username, .cekip, .whois, stalker, dll) khusus user premium.\n💎 Premium juga dapat limit 1000/hari (user biasa 50).\n\nHubungi owner buat upgrade premium.",
+            )
+            .await;
+        return;
+    }
+
+    // Limit harian: perintah berprefix memotong 1 limit (owner
+    // bebas, premium kuota lebih besar, reset jam 00.00 WIB).
+    // .limit/.setlimit tidak memotong. Chat biasa tanpa prefix
+    // tidak dihitung.
+    let limit_user = crate::lib::limit::user_id(&ctx);
+    let limit_applies = !ctx.is_owner
+        && !ctx.used_prefix.is_empty()
+        && !matches!(command.as_str(), "limit" | "ceklimit" | "setlimit");
+    if limit_applies
+        && crate::lib::limit::remaining(std::path::Path::new(&db_dir), &limit_user, ctx.is_prem) == 0
+    {
+        let quota = crate::lib::limit::quota(std::path::Path::new(&db_dir), ctx.is_prem);
+        let _ = ctx
+            .reply(format!(
+                "🚫 Limit harian kamu habis ({quota}/{quota}). Reset jam 00.00 WIB.{}",
+                if ctx.is_prem {
+                    ""
+                } else {
+                    "\n💎 User premium dapat limit jauh lebih banyak."
+                }
+            ))
+            .await;
+        return;
+    }
+
     match plugins::dispatch(&ctx).await {
-        Ok(true) => {}
+        Ok(true) => {
+            if limit_applies {
+                let _ = crate::lib::limit::consume(std::path::Path::new(&db_dir), &limit_user, ctx.is_prem);
+            }
+        }
         Ok(false) => {}
         Err(e) => {
             eprintln!("Error saat menjalankan command {command}: {e}");

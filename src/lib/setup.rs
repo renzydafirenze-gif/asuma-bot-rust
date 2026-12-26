@@ -367,7 +367,7 @@ pub async fn send_as_sticker(
 pub async fn download_media(client: &Arc<Client>, msg: &wa::Message) -> anyhow::Result<Vec<u8>> {
     use whatsapp_rust::download::DownloadLimits;
     let base = msg.get_base_message();
-    let limits = DownloadLimits::default();
+    let limits = DownloadLimits::new(100 * 1024 * 1024, 100 * 1024 * 1024);
     if let Some(m) = base.image_message.as_option() {
         return Ok(client.download(m, limits).await?);
     }

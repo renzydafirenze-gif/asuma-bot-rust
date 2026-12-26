@@ -140,6 +140,14 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
                 _ if !raw.is_empty() => (raw.to_string(), 0),
                 _ => (ctx.m.push_name.clone(), 0),
             };
+            // Cap + sanitasi: nama tampil di leaderboard lintas grup.
+            let name: String = name
+                .chars()
+                .filter(|c| !c.is_control() && *c != '@')
+                .take(64)
+                .collect::<String>()
+                .trim()
+                .to_string();
             let name = if name.is_empty() { "Pengguna".into() } else { name };
             // Daftar ulang setelah unreg: aktifkan record lama, koin/
             // exp/last_daily dipertahankan, tanpa bonus baru.

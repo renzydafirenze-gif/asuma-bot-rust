@@ -883,11 +883,13 @@ async fn owner_info(ctx: &Ctx) -> anyhow::Result<()> {
             .reply("👑 Nomor owner belum diatur di config bot.")
             .await;
     }
-    let mut text = format!("👑 *OWNER {}*\n\nNama: {name}", bot_display_name(ctx, &st));
-    for n in &numbers {
-        text += &format!("\n📱 wa.me/{n}");
-    }
-    text += "\n\nHubungi owner untuk premium, sewa bot, atau laporan bug.";
+    // Nomor pribadi owner tidak ditampilkan (order Renzy
+    // 2026-12-26): user menghubungi owner lewat relay bot.
+    let text = format!(
+        "👑 *OWNER {}*\n\nNama: {name}\n\n📩 Hubungi owner lewat bot:\n`{}lapor <pesan kamu>`\n\nBuat premium, sewa bot, atau laporan bug. Balasan owner dikirim bot ke chat ini, jadi nggak perlu chat nomor pribadi owner.",
+        bot_display_name(ctx, &st),
+        ctx.used_prefix
+    );
     ctx.reply(text).await
 }
 

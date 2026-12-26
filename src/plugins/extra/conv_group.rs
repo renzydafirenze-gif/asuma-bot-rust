@@ -2869,7 +2869,14 @@ async fn giveaway_cmd(ctx: &Ctx) -> anyhow::Result<()> {
                 .await;
         };
         let id = id.to_uppercase();
-        let removed = st::update(db_dir(ctx), |d| d.giveaways.remove(&id).is_some());
+        let chat = chat_str(ctx);
+        let removed = st::update(db_dir(ctx), |d| {
+            if d.giveaways.get(&id).is_some_and(|g| g.chat == chat) {
+                d.giveaways.remove(&id).is_some()
+            } else {
+                false
+            }
+        });
         return if removed {
             ctx.reply(format!("✅ Giveaway `{id}` berhasil dihapus!")).await
         } else {
@@ -2902,10 +2909,14 @@ async fn giveaway_cmd(ctx: &Ctx) -> anyhow::Result<()> {
             Done(st::Giveaway),
         }
         let reroll = matches!(cmd, "giveawayreroll" | "gareroll" | "ulangigiveaway");
+        let chat = chat_str(ctx);
         let result = st::update(db_dir(ctx), |d| {
             let Some(g) = d.giveaways.get_mut(&id) else {
                 return Roll::NotFound;
             };
+            if g.chat != chat {
+                return Roll::NotFound;
+            }
             if reroll && !g.ended {
                 return Roll::NotEnded;
             }
@@ -2955,10 +2966,14 @@ async fn giveaway_cmd(ctx: &Ctx) -> anyhow::Result<()> {
             Already,
             Joined(usize),
         }
+        let chat = chat_str(ctx);
         let result = st::update(db_dir(ctx), |d| {
             let Some(g) = d.giveaways.get_mut(&id) else {
                 return Join::NotFound;
             };
+            if g.chat != chat {
+                return Join::NotFound;
+            }
             if g.ended {
                 return Join::Ended;
             }
@@ -3268,6 +3283,11 @@ async fn addcmdsticker_cmd(ctx: &Ctx) -> anyhow::Result<()> {
         }
         return ctx.reply(txt).await;
     };
+    if !ctx.is_owner && !(ctx.m.is_group && ctx.is_admin) {
+        return ctx
+            .reply("❌ Hanya admin grup atau owner yang bisa mengubah sticker command!")
+            .await;
+    }
     let Some(q) = &ctx.m.quoted else {
         return ctx.reply("⚠️ *Reply sticker* yang ingin dijadikan command!").await;
     };
@@ -3286,6 +3306,11 @@ async fn addcmdsticker_cmd(ctx: &Ctx) -> anyhow::Result<()> {
 }
 
 async fn delstickercmd_cmd(ctx: &Ctx) -> anyhow::Result<()> {
+    if !ctx.is_owner && !(ctx.m.is_group && ctx.is_admin) {
+        return ctx
+            .reply("❌ Hanya admin grup atau owner yang bisa mengubah sticker command!")
+            .await;
+    }
     // Hapus via reply sticker, atau via nama command.
     if let Some(q) = &ctx.m.quoted {
         if let Some(hash) = sticker_hash(&q.message) {

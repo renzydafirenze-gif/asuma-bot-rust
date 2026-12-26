@@ -442,7 +442,7 @@ async fn send_image_url(ctx: &Ctx, url: &str, caption: &str) -> bool {
         return false;
     }
     let Ok(client) = http_client() else { return false };
-    let Ok(resp) = client.get(url).send().await else {
+    let Ok(mut resp) = client.get(url).send().await else {
         return false;
     };
     if !resp.status().is_success() {
@@ -451,16 +451,27 @@ async fn send_image_url(ctx: &Ctx, url: &str, caption: &str) -> bool {
     if resp.content_length().is_some_and(|n| n > 8 * 1024 * 1024) {
         return false;
     }
-    let Ok(bytes) = resp.bytes().await else {
-        return false;
-    };
-    if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+    // Streaming cap: jangan buffer body tak terbatas dulu.
+    let mut bytes: Vec<u8> = Vec::new();
+    loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+                    return false;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => return false,
+        }
+    }
+    if bytes.is_empty() {
         return false;
     }
     crate::lib::setup::send_image(
         &ctx.m.client,
         &ctx.m.chat,
-        bytes.to_vec(),
+        bytes,
         Some(&truncate_chars(caption, 1000)),
     )
     .await

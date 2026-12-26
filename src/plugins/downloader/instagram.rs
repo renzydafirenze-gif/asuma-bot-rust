@@ -89,12 +89,21 @@ fn ig_share_url(text: &str) -> Option<String> {
     for token in text.split_whitespace() {
         let token = token.trim_matches(|c| matches!(c, '<' | '>' | '"' | '\'' | '(' | ')'));
         let lower = token.to_lowercase();
-        if lower.contains("instagram.com/share/") {
-            return Some(if lower.starts_with("http") {
-                token.to_string()
-            } else {
-                format!("https://{token}")
-            });
+        let candidate = if lower.starts_with("http") {
+            token.to_string()
+        } else {
+            format!("https://{token}")
+        };
+        // Host harus persis instagram.com (substring bisa SSRF:
+        // http://127.0.0.1/instagram.com/share/).
+        if let Ok(u) = reqwest::Url::parse(&candidate) {
+            let host_ok = matches!(
+                u.host_str(),
+                Some("instagram.com") | Some("www.instagram.com")
+            );
+            if host_ok && u.path().starts_with("/share/") {
+                return Some(candidate);
+            }
         }
     }
     None

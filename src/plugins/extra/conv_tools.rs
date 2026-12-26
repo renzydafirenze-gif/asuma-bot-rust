@@ -406,7 +406,7 @@ pub fn html_to_text(html: &str) -> String {
     let mut s = html.to_string();
     for tag in ["script", "style", "noscript"] {
         loop {
-            let lower = s.to_lowercase();
+            let lower = s.to_ascii_lowercase();
             let Some(start) = lower.find(&format!("<{tag}")) else { break };
             let Some(end_rel) = lower[start..].find(&format!("</{tag}>")) else { break };
             let end = start + end_rel + tag.len() + 3;
@@ -528,6 +528,7 @@ pub fn parse_links(html: &str, base: &str, must_contain: &str) -> Vec<(String, S
 
 async fn fetch_bytes_capped(url: &str, cap: usize, timeout: u64) -> anyhow::Result<Vec<u8>> {
     let parsed = scrape::validate_public_url(url).map_err(|e| anyhow::anyhow!(e))?;
+    scrape::ensure_public_dns(&parsed).await?;
     let client = scrape::http_client(timeout)?;
     let mut resp = client
         .get(parsed)

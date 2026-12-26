@@ -26,6 +26,7 @@ pub mod mc_pack;
 pub mod user_pack;
 pub mod noapi_pack;
 pub mod osint_pack;
+pub mod owner_relay;
 pub mod resi_hp_pack;
 pub mod soc_vs;
 pub mod sound_pack;
@@ -52,6 +53,10 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
     // OSINT publik sebelum conv_*: .ipinfo di sini lebih lengkap
     // (reverse DNS) daripada alias ipwho di conv_tools.
     if osint_pack::run(ctx).await? {
+        return Ok(true);
+    }
+    // Relay chat owner (.lapor/.balas) sebelum conv_*.
+    if owner_relay::run(ctx).await? {
         return Ok(true);
     }
     // .cekexif metadata media lokal.

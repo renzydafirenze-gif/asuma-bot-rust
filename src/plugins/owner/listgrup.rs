@@ -20,6 +20,8 @@ pub struct GroupRow {
     pub members: Option<u32>,
     /// Some(true) bot admin, Some(false) bukan, None tidak diketahui.
     pub bot_admin: Option<bool>,
+    /// Link invite grup (hanya bisa diambil bila bot admin).
+    pub invite: Option<String>,
 }
 
 /// Urut jumlah member terbanyak; yang tidak diketahui paling bawah.
@@ -43,8 +45,15 @@ fn fmt_row(index: usize, row: &GroupRow) -> String {
         Some(false) => "👤 bot member",
         None => "❓ admin tidak diketahui",
     };
+    let link = match &row.invite {
+        Some(url) => format!("\n   🔗 {url}"),
+        None if row.bot_admin == Some(true) => {
+            "\n   🔗 link gagal diambil".to_string()
+        }
+        None => "\n   🔒 link tidak tersedia (bot bukan admin)".to_string(),
+    };
     format!(
-        "{}. *{}*\n   👥 {members} • {admin}\n   🆔 `{}`",
+        "{}. *{}*\n   👥 {members} • {admin}\n   🆔 `{}`{link}",
         index + 1,
         row.name,
         row.id
@@ -153,11 +162,31 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                     ),
                     _ => (None, members),
                 };
+                // Link invite hanya bisa diambil bila bot admin.
+                let invite = if bot_admin == Some(true) {
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        client.groups().get_invite_link(id.clone(), false),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|link| {
+                        if link.starts_with("http") {
+                            link
+                        } else {
+                            format!("https://chat.whatsapp.com/{link}")
+                        }
+                    })
+                } else {
+                    None
+                };
                 GroupRow {
                     name,
                     id: id.to_string(),
                     members,
                     bot_admin,
+                    invite,
                 }
             });
         }
@@ -185,6 +214,7 @@ mod tests {
             id: format!("{}@g.us", name.len()),
             members,
             bot_admin,
+            invite: None,
         }
     }
 
@@ -204,8 +234,10 @@ mod tests {
 
     #[test]
     fn format_ringkasan_dan_baris() {
+        let mut a = row("Grup A", Some(120), Some(true));
+        a.invite = Some("https://chat.whatsapp.com/ABC123".to_string());
         let rows = vec![
-            row("Grup A", Some(120), Some(true)),
+            a,
             row("Grup B", Some(30), Some(false)),
             row("Grup C", None, None),
         ];
@@ -221,6 +253,8 @@ mod tests {
         assert!(text.contains("👤 bot member"), "{text}");
         assert!(text.contains("❓ admin tidak diketahui"), "{text}");
         assert!(text.contains("@g.us"), "{text}");
+        assert!(text.contains("🔗 https://chat.whatsapp.com/ABC123"), "{text}");
+        assert!(text.contains("🔒 link tidak tersedia"), "{text}");
     }
 
     #[test]
@@ -231,6 +265,7 @@ mod tests {
                 id: format!("120363{i:012}@g.us"),
                 members: Some(1000 - i),
                 bot_admin: Some(i % 2 == 0),
+                invite: None,
             })
             .collect();
         let messages = format_messages(&rows, 1000);

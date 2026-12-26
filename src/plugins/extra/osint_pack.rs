@@ -92,7 +92,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<bool> {
 fn menu_osint(ctx: &Ctx) -> String {
     let p = &ctx.used_prefix;
     format!(
-        "🕵️ *MENU OSINT* (sumber publik, tanpa API key)\n\n\
+        "🕵️ *MENU OSINT* 💎 Premium (sumber publik, tanpa API key)\n\n\
          • `{p}username <nama>` — cek username di 40+ platform\n\
          • `{p}cekip <ip>` — info IP (negara/ISP/koordinat)\n\
          • `{p}whois <domain>` — data registrasi domain (RDAP)\n\
@@ -559,8 +559,8 @@ async fn dns_cmd(ctx: &Ctx) -> anyhow::Result<()> {
                     .take(8)
                     .map(|a| {
                         let a = a.trim_matches('"');
-                        if a.len() > 120 {
-                            format!("{}…", &a[..120])
+                        if a.chars().count() > 120 {
+                            format!("{}…", a.chars().take(120).collect::<String>())
                         } else {
                             a.to_string()
                         }

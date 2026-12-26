@@ -45,7 +45,49 @@ fn unique_temp_dir() -> PathBuf {
     std::env::temp_dir().join(format!("asuma-yt-{}-{nanos}", std::process::id()))
 }
 
+/// File cookies YouTube opsional (ekspor dari browser yang sudah
+/// login). Bila ada, yt-dlp memakainya — cara paling ampuh lolos
+/// cek bot dari IP server. Path bisa diganti lewat env
+/// YTDLP_COOKIES; default di volume database agar awet.
+fn cookies_path() -> Option<PathBuf> {
+    let path = std::env::var("YTDLP_COOKIES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/app/database/cookies.txt"));
+    path.is_file().then_some(path)
+}
+
+fn is_bot_check(stderr: &str) -> bool {
+    let lower = stderr.to_lowercase();
+    lower.contains("page needs to be reloaded") || lower.contains("sign in to confirm")
+}
+
 async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<PathBuf> {
+    // Percobaan 1: client default yt-dlp. Bila kena cek bot, coba
+    // sekali lagi dengan client android_vr/tv_downgraded yang tidak
+    // butuh PO token.
+    match run_ytdlp_once(target, mode, dir, None).await {
+        Ok(path) => Ok(path),
+        Err(e) if is_bot_check(&e.to_string()) => {
+            eprintln!("yt-dlp kena cek bot, retry player_client=android_vr,tv_downgraded");
+            run_ytdlp_once(
+                target,
+                mode,
+                dir,
+                Some("youtube:player_client=android_vr,tv_downgraded"),
+            )
+            .await
+            .map_err(|e2| anyhow::anyhow!("{}", friendly_ytdlp_error(&e2.to_string())))
+        }
+        Err(e) => Err(anyhow::anyhow!("{}", friendly_ytdlp_error(&e.to_string()))),
+    }
+}
+
+async fn run_ytdlp_once(
+    target: &str,
+    mode: YtMode,
+    dir: &PathBuf,
+    extractor_args: Option<&str>,
+) -> anyhow::Result<PathBuf> {
     tokio::fs::create_dir_all(dir).await?;
     let out_template = dir.join("media.%(ext)s");
     let mut cmd = Command::new("yt-dlp");
@@ -62,6 +104,12 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
         "-o",
     ])
     .arg(&out_template);
+    if let Some(args) = extractor_args {
+        cmd.args(["--extractor-args", args]);
+    }
+    if let Some(cookies) = cookies_path() {
+        cmd.arg("--cookies").arg(cookies);
+    }
     match mode {
         YtMode::Audio => {
             // Tanpa -x mp3: send_audio mengonversi ke Opus (passthrough
@@ -87,7 +135,13 @@ async fn run_ytdlp(target: &str, mode: YtMode, dir: &PathBuf) -> anyhow::Result<
         .map_err(|e| anyhow::anyhow!("yt-dlp tidak tersedia di server: {e}"))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("{}", friendly_ytdlp_error(&err));
+        // Log mentah buat diagnosis; pesan ke pengguna diterjemahkan
+        // di run_ytdlp.
+        eprintln!(
+            "yt-dlp gagal: {}",
+            err.lines().rev().take(3).collect::<Vec<_>>().join(" | ")
+        );
+        anyhow::bail!("{err}");
     }
     // Cari file hasil unduhan di folder temp.
     let mut entries = tokio::fs::read_dir(dir).await?;
@@ -145,6 +199,14 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
             .await;
     };
     ctx.reply("⏳ Mengunduh, tunggu sebentar...").await?;
+    // .play judul: ubah pencarian jadi URL video dulu supaya bila
+    // yt-dlp kena cek bot, cadangan Savetube tetap bisa dipakai
+    // (Savetube butuh URL, bukan kata kunci).
+    let target = if let Some(query) = target.strip_prefix("ytsearch1:") {
+        resolve_search(query).await.unwrap_or(target)
+    } else {
+        target
+    };
     let dir = unique_temp_dir();
     let result = run_ytdlp(&target, mode, &dir).await;
     let outcome = match result {
@@ -168,6 +230,36 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     };
     let _ = tokio::fs::remove_dir_all(&dir).await;
     outcome
+}
+
+/// Cari video teratas untuk kata kunci, kembalikan URL-nya.
+/// Endpoint pencarian biasanya tetap jalan walau unduhan kena cek bot.
+async fn resolve_search(query: &str) -> Option<String> {
+    let mut cmd = Command::new("yt-dlp");
+    cmd.args([
+        "--flat-playlist",
+        "--no-warnings",
+        "--socket-timeout",
+        "20",
+        "--print",
+        "%(webpage_url)s",
+    ]);
+    if let Some(cookies) = cookies_path() {
+        cmd.arg("--cookies").arg(cookies);
+    }
+    cmd.arg(format!("ytsearch1:{query}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    url.starts_with("http").then_some(url)
 }
 
 async fn send_media(

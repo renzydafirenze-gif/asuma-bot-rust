@@ -90,6 +90,9 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
         Ok(u) => u,
         Err(e) => return ctx.reply(format!("❌ {e}")).await,
     };
+    if let Err(e) = crate::lib::scrape::ensure_public_dns(&parsed).await {
+        return ctx.reply(format!("❌ {e}")).await;
+    }
     // Client khusus tanpa redirect (anti SSRF via redirect) + timeout.
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())

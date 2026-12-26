@@ -17,6 +17,7 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
     match cmd {
         // main
         "menu" | "help" => main::menu::run(ctx).await?,
+        "limit" | "ceklimit" | "setlimit" => crate::lib::limit::run(ctx).await?,
         // general (status: info.js & status.js sama-sama mengklaim;
         // di Rust `status` diarahkan ke status.js, `info/botinfo` ke info.js)
         "ping" | "pong" | "speed" | "latency" => general::ping::run(ctx).await?,

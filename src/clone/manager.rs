@@ -16,12 +16,25 @@ pub async fn jadibot(ctx: &Ctx, raw_number: &str) -> anyhow::Result<()> {
     let number = digits(raw_number);
     // Hanya boleh pairing nomor sendiri (owner bebas) agar tidak
     // dipakai spam pairing / mengambil alih nomor orang.
+    if number.len() < 9 {
+        return ctx.reply("❌ Nomor tidak valid.").await;
+    }
     if !ctx.is_owner && number != digits(&ctx.m.sender_number) {
         return ctx
             .reply("❌ Hanya bisa jadibot dengan nomor kamu sendiri.")
             .await;
     }
-    let already = { ctx.state.clones.lock().unwrap().contains_key(&number) };
+    // Reservasi atomik: placeholder di bawah lock yang sama
+    // dengan cek, biar dua .jadibot konkuren tidak lolos dua-duanya.
+    let already = {
+        let mut clones = ctx.state.clones.lock().unwrap();
+        if clones.contains_key(&number) {
+            true
+        } else {
+            clones.insert(number.clone(), tokio::spawn(async {}));
+            false
+        }
+    };
     if already {
         return ctx
             .reply(format!("⚠️ Bot clone untuk {number} sudah aktif!"))

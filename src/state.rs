@@ -88,7 +88,7 @@ pub struct CachedMessage {
 }
 
 /// Maks pesan ter-cache per chat untuk antidelete.
-pub const MSG_CACHE_PER_CHAT: usize = 100;
+pub const MSG_CACHE_PER_CHAT: usize = 300;
 /// Maks chat yang di-cache (hindari memori tumbuh tanpa batas).
 pub const MSG_CACHE_MAX_CHATS: usize = 200;
 /// Jeda minimum antar penulisan msg_cache.json (kecuali pesan
@@ -154,6 +154,8 @@ pub struct AppState {
     pub clones: CloneRegistry,
     /// Pengaturan grup: chat JID -> settings (persisten JSON).
     pub group_settings: Arc<Mutex<HashMap<String, GroupSettings>>>,
+    /// Cache nama grup: chat JID -> subject (buat log console).
+    pub group_names: Arc<Mutex<HashMap<String, String>>>,
     /// AFK: nomor -> info.
     pub afk: Arc<Mutex<HashMap<String, AfkInfo>>>,
     /// Family 100: chat JID -> sesi.
@@ -182,6 +184,7 @@ impl AppState {
                 .expect("http client"),
             clones: Arc::new(Mutex::new(HashMap::new())),
             group_settings: Arc::new(Mutex::new(group_settings)),
+            group_names: Arc::new(Mutex::new(HashMap::new())),
             afk: Arc::new(Mutex::new(HashMap::new())),
             family100: Arc::new(Mutex::new(HashMap::new())),
             msg_cache: Arc::new(Mutex::new(msg_cache)),
@@ -246,8 +249,20 @@ impl AppState {
             // Hindari duplikat id yang sama (pesan masuk ulang).
             queue.retain(|m| m.id != msg.id);
             queue.push_back(msg);
+            // View-once dipertahankan lebih lama: .rvo bergantung
+            // padanya, dan di grup ramai 100 pesan lewat dalam
+            // hitungan menit (laporan user 2026-12-26 cache miss).
+            // Buang pesan biasa tertua dulu; view-once hanya
+            // dibuang bila semua isi cache view-once.
             while queue.len() > MSG_CACHE_PER_CHAT {
-                queue.pop_front();
+                match queue.iter().position(|m| !m.message.is_view_once()) {
+                    Some(pos) => {
+                        queue.remove(pos);
+                    }
+                    None => {
+                        queue.pop_front();
+                    }
+                }
             }
         }
         self.save_msg_cache(force_save);
@@ -341,7 +356,13 @@ fn load_group_settings(database_dir: &str) -> HashMap<String, GroupSettings> {
 fn save_group_settings(database_dir: &str, map: &HashMap<String, GroupSettings>) {
     let _ = std::fs::create_dir_all(database_dir);
     if let Ok(json) = serde_json::to_string_pretty(map) {
-        let _ = std::fs::write(group_settings_path(database_dir), json);
+        // Tulis atomik tmp+rename: crash di tengah tulis tidak
+        // mereset settings semua grup.
+        let path = group_settings_path(database_dir);
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
 }
 

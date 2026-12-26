@@ -67,6 +67,21 @@ pub fn is_private_host(hostname: &str) -> bool {
                     || (seg[0] & 0xffc0) == 0xfe80 // link local fe80::/10
                     || (seg[0] & 0xff00) == 0xff00 // multicast
                     || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                    // NAT64 64:ff9b::/96 & 6to4 2002::/16 menyematkan IPv4
+                    || ((seg[0] == 0x0064 && seg[1] == 0xff9b)
+                        && is_private_ipv4([
+                            (seg[6] >> 8) as u8,
+                            (seg[6] & 0xff) as u8,
+                            (seg[7] >> 8) as u8,
+                            (seg[7] & 0xff) as u8,
+                        ]))
+                    || (seg[0] == 0x2002
+                        && is_private_ipv4([
+                            (seg[1] >> 8) as u8,
+                            (seg[1] & 0xff) as u8,
+                            (seg[2] >> 8) as u8,
+                            (seg[2] & 0xff) as u8,
+                        ]))
                     || v6
                         .to_ipv4_mapped()
                         .map(|v4| is_private_ipv4(v4.octets()))
@@ -126,6 +141,31 @@ pub fn validate_public_url(raw: &str) -> Result<reqwest::Url, String> {
         return Err("Host privat/internal tidak diizinkan".into());
     }
     Ok(url)
+}
+
+/// Pre-resolve DNS: tolak hostname yang resolve ke IP privat
+/// (anti DNS-rebinding sederhana; TOCTOU sisa diterima).
+pub async fn ensure_public_dns(url: &reqwest::Url) -> anyhow::Result<()> {
+    let Some(host) = url.host_str() else {
+        anyhow::bail!("URL tanpa host");
+    };
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(()); // IP literal sudah divalidasi tekstual
+    }
+    let port = url.port().unwrap_or(if url.scheme() == "https" { 443 } else { 80 });
+    let addrs: Vec<_> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| anyhow::anyhow!("DNS gagal: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        anyhow::bail!("DNS tidak menghasilkan alamat");
+    }
+    for addr in addrs {
+        if is_private_host(&addr.ip().to_string()) {
+            anyhow::bail!("Host resolve ke alamat privat/internal");
+        }
+    }
+    Ok(())
 }
 
 /// Client HTTP dengan redirect terbatas yang memvalidasi ulang
@@ -285,6 +325,7 @@ async fn download_range(
 /// satu koneksi bila paralel gagal.
 pub async fn download_bytes(url: &str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
     let parsed = validate_public_url(url).map_err(|e| anyhow::anyhow!(e))?;
+    ensure_public_dns(&parsed).await?;
     download_bytes_inner(parsed, max_bytes).await
 }
 
@@ -1229,6 +1270,8 @@ mod tests {
         assert!(validate_public_url("https://example.com/path").is_ok());
         assert!(validate_public_url("example.com/path").is_ok());
         assert!(validate_public_url("https://8.8.8.8/").is_ok());
+        assert!(validate_public_url("https://[64:ff9b::a9fe:a9fe]/").is_err());
+        assert!(validate_public_url("https://[2002:7f00:1::]/").is_err());
     }
 
     #[test]

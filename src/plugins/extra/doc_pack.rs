@@ -535,7 +535,8 @@ pub fn fmt_pdf_date(s: &str) -> String {
         if tz == "Z" {
             out.push_str(" (UTC)");
         } else if tz.len() >= 3 {
-            out.push_str(&format!(" (UTC{})", &tz[..3]));
+            let tz3: String = tz.chars().take(3).collect();
+            out.push_str(&format!(" (UTC{tz3})"));
         }
     }
     out

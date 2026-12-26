@@ -1,5 +1,23 @@
+use crate::auth::sqlite;
 use crate::lib::handle::Ctx;
 use crate::lib::setup;
+use whatsapp_rust::Jid;
+
+/// Tujuan pengiriman backup: DM owner, bukan chat asal
+/// (backup berisi session/database; jangan bocor ke grup).
+fn dest(ctx: &Ctx) -> Jid {
+    if !ctx.m.is_group {
+        return ctx.chat().clone();
+    }
+    let mut numbers = ctx.state.config.owner.clone();
+    numbers.extend(sqlite::owner_numbers(&ctx.state.config.database_dir));
+    for n in numbers {
+        if let Ok(jid) = format!("{n}@s.whatsapp.net").parse::<Jid>() {
+            return jid;
+        }
+    }
+    ctx.m.sender.clone()
+}
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     if !ctx.is_owner {
@@ -36,7 +54,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                     let _ = std::fs::remove_file(&tmp);
                     setup::send_document(
                         ctx.client(),
-                        ctx.chat(),
+                        &dest(ctx),
                         bytes,
                         &file_name,
                         "application/zip",
@@ -61,7 +79,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                 Ok(bytes) => {
                     setup::send_document(
                         ctx.client(),
-                        ctx.chat(),
+                        &dest(ctx),
                         bytes,
                         "session_asuma_session.db",
                         "application/octet-stream",
@@ -79,7 +97,7 @@ pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
                 if let Ok(bytes) = std::fs::read(&path) {
                     setup::send_document(
                         ctx.client(),
-                        ctx.chat(),
+                        &dest(ctx),
                         bytes,
                         file,
                         "application/json",

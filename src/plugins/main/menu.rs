@@ -33,6 +33,8 @@ const GENERAL: &[Row] = &[
     (".ping", ".ping", "Cek kecepatan bot"),
     (".info", ".info", "Info bot (alias: .botinfo)"),
     (".status", ".status", "Status bot (alias: .botstatus)"),
+    (".limit", ".limit", "Cek sisa limit harian (reset 00.00 WIB)"),
+    (".lapor", ".lapor <pesan>", "Chat owner lewat bot (laporan bug/premium)"),
 ];
 
 const MEDIA: &[Row] = &[
@@ -313,7 +315,7 @@ fn now_wib() -> chrono::DateTime<chrono::FixedOffset> {
 
 /// Teks menu lengkap, tata letak rapi: sapaan, PROFILE, SYSTEM,
 /// lalu semua perintah dalam box per kategori.
-fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> String {
+fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str, limit: &str) -> String {
     let now = now_wib();
     let mut text = format!(
         "Selamat {} ✦, {pushname}\n\n\
@@ -321,7 +323,7 @@ fn menu_text(pushname: &str, role: &str, is_owner: bool, owner_tag: &str) -> Str
          ───[ PROFILE ]───\n\
          ◇ Username : {pushname}\n\
          ◇ Status : {role}\n\
-         ◇ Limit : ∞\n\n\
+         ◇ Limit : {limit}\n\n\
          ───[ SYSTEM ]───\n\
          ◇ Bot Name : ASUMA MD\n\
          ◇ Owner : {owner_tag}\n\
@@ -464,7 +466,7 @@ fn menu_ctx(ctx: &Ctx) -> MenuCtx<'_> {
     let owner_number = ctx.state.config.owner.first().map(|s| s.as_str());
     MenuCtx {
         pushname,
-        role: if ctx.is_owner { "Owner" } else { "User" },
+        role: if ctx.is_owner { "Owner" } else if ctx.is_prem { "Premium" } else { "User" },
         tag: owner_tag(owner_number),
     }
 }
@@ -535,7 +537,7 @@ fn menu_message(
 
 pub async fn run(ctx: &Ctx) -> anyhow::Result<()> {
     let mc = menu_ctx(ctx);
-    let text = menu_text(mc.pushname, mc.role, ctx.is_owner, &mc.tag);
+    let text = menu_text(mc.pushname, mc.role, ctx.is_owner, &mc.tag, &crate::lib::limit::menu_label(ctx));
     // .menu text/teks: daftar teks saja (WA Web tidak bisa dashboard).
     if matches!(ctx.text.trim().to_lowercase().as_str(), "text" | "teks" | "all") {
         return send_menu_text(ctx, text).await;
@@ -566,7 +568,7 @@ mod tests {
     #[test]
     fn menu_text_rapi() {
         let tag = owner_tag(Some("6281234567890"));
-        let text = menu_text("Renzy", "Owner", true, &tag);
+        let text = menu_text("Renzy", "Owner", true, &tag, "∞");
         assert!(text.starts_with("Selamat "));
         assert!(text.contains("✦, Renzy"));
         assert!(text.contains("───[ PROFILE ]───"));
@@ -601,7 +603,7 @@ mod tests {
         assert!(shell < plugin);
         assert!(text.ends_with("Enjoy the bot's features"));
 
-        let user = menu_text("Tamu", "User", false, &owner_tag(None));
+        let user = menu_text("Tamu", "User", false, &owner_tag(None), "50/50");
         assert!(user.contains("◇ Status : User"));
         assert!(user.contains("@renzydafirenze"));
         // Kategori owner tidak bocor ke user.
