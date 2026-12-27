@@ -41,6 +41,7 @@ const MEDIA: &[Row] = &[
     (".sticker", ".sticker", "Gambar/video jadi stiker (alias: .s)"),
     (".toimg", ".toimg", "Reply stiker jadi gambar"),
     (".tovid", ".tovid", "Reply stiker/gambar/GIF jadi video (alias: .tomp4)"),
+    (".cfotolive", ".cfotolive", "Video jadi foto live (reply/caption video)"),
     (".brat", ".brat <teks>", "Stiker brat dari teks (alias: .bratt)"),
     (".iqc", ".iqc <teks>", "Stiker quote ala chat iPhone"),
     (".toaudio", ".toaudio", "Reply video jadi audio (alias: .tomp3)"),

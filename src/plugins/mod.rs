@@ -60,6 +60,7 @@ pub async fn dispatch(ctx: &Ctx) -> anyhow::Result<bool> {
         "toimg" | "toimage" | "stickertoimg" | "tovid" | "tovideo" | "tomp4" => {
             media::toimg::run(ctx).await?
         }
+        "cfotolive" | "fotolive" | "livephoto" => media::fotolive::run(ctx).await?,
         "iqc" => media::extra::iqc(ctx).await?,
         "toaudio" | "tomp3" => media::extra::toaudio(ctx).await?,
         "readvo" | "rvo" | "viewonce" => media::extra::readvo(ctx).await?,

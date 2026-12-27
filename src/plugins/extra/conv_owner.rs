@@ -562,7 +562,7 @@ fn all_command_names() -> Vec<&'static str> {
     v.extend_from_slice(&[
         "menu", "help", "ping", "info", "botinfo", "status", "botstatus",
         "hidetag", "tagall", "kick", "promote", "demote", "add", "antilink",
-        "welcome", "antidelete", "sticker", "s", "toimg", "tomp4", "iqc",
+        "welcome", "antidelete", "sticker", "s", "toimg", "tomp4", "cfotolive", "iqc",
         "toaudio", "readvo", "brat", "tt", "tiktok", "play", "ytmp3",
         "ytmp4", "igdl", "get", "ssweb", "scrape", "headers", "cuaca",
         "sholat", "wiki", "translate", "afk", "remind", "family100",
@@ -883,11 +883,16 @@ async fn owner_info(ctx: &Ctx) -> anyhow::Result<()> {
             .reply("👑 Nomor owner belum diatur di config bot.")
             .await;
     }
-    // Nomor pribadi owner tidak ditampilkan (order Renzy
-    // 2026-12-26): user menghubungi owner lewat relay bot.
+    // Nomor owner ditampilkan lagi (order Renzy 2026-12-27),
+    // relay .lapor tetap jadi jalur utama laporan.
+    let links: Vec<String> = numbers
+        .iter()
+        .map(|n| format!("📱 wa.me/{n}"))
+        .collect();
     let text = format!(
-        "👑 *OWNER {}*\n\nNama: {name}\n\n📩 Hubungi owner lewat bot:\n`{}lapor <pesan kamu>`\n\nBuat premium, sewa bot, atau laporan bug. Balasan owner dikirim bot ke chat ini, jadi nggak perlu chat nomor pribadi owner.",
+        "👑 *OWNER {}*\n\nNama: {name}\n{}\n\n📩 Atau hubungi owner lewat bot:\n`{}lapor <pesan kamu>`\n\nBuat premium, sewa bot, atau laporan bug. Balasan owner dikirim bot ke chat ini.",
         bot_display_name(ctx, &st),
+        links.join("\n"),
         ctx.used_prefix
     );
     ctx.reply(text).await
